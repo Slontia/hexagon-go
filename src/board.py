@@ -121,6 +121,19 @@ class Board:
             self._cell_vertices[cell] = [self._vertex_id[c] for c in self._corners_raw(cell)]
         self._star_vertex_ids, self._tianyuan_vertex_id = self._compute_star_vertices()
         self._boundary_edges = self._compute_boundary_edges()
+        self._boundary_vertex_keys = self._compute_boundary_vertex_keys()
+
+    def _compute_boundary_vertex_keys(self) -> set[tuple[int, int]]:
+        """Grid keys of vertices that lie on the outer hex outline."""
+        s: set[tuple[int, int]] = set()
+        for a, b in self._boundary_edges:
+            s.add(a)
+            s.add(b)
+        return s
+
+    def vertex_on_board_outline(self, vid: int) -> bool:
+        """True if this play vertex sits on the board perimeter (outline)."""
+        return self.vertex_pixel_key(vid) in self._boundary_vertex_keys
 
     def _edge_multiplicity(self) -> dict[tuple[tuple[int, int], tuple[int, int]], int]:
         ec: dict[tuple[tuple[int, int], tuple[int, int]], int] = defaultdict(int)
@@ -194,7 +207,7 @@ class Board:
         """
         Star points: tengen, inner ring (distance 5 on corner rays), outer ring
         (distance 10 on corner rays + off-axis distance-10 points for bisector stars).
-        Size 14 yields 19 hoshi.
+        Hoshi count depends on size (e.g. 19 at size 14).
         """
         n = self.size
         center_k = (2 * n, n)
@@ -345,4 +358,5 @@ class Board:
         new_board._star_vertex_ids = self._star_vertex_ids
         new_board._tianyuan_vertex_id = self._tianyuan_vertex_id
         new_board._boundary_edges = self._boundary_edges
+        new_board._boundary_vertex_keys = self._boundary_vertex_keys
         return new_board

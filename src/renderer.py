@@ -41,6 +41,9 @@ C_BLACK_IND  = (20,  20,  20)
 C_WHITE_IND  = (240, 240, 230)
 C_PANEL_BG   = (70,  42,  14)
 
+# Board sizes offered in the new-game dialog
+NEW_GAME_SIZE_OPTIONS = (5, 10, 15)
+
 
 class Renderer:
     def __init__(self, screen: pygame.Surface, game: Game):
@@ -69,6 +72,8 @@ class Renderer:
         self._btn_ai = pygame.Rect(0, 0, 0, 0)
         # new-game confirmation modal
         self.confirm_new_game = False
+        self.new_game_board_size: int = NEW_GAME_SIZE_OPTIONS[-1]
+        self._dlg_size_btns: dict[int, pygame.Rect] = {}
         self._dlg_confirm_box = pygame.Rect(0, 0, 0, 0)
         self._dlg_confirm_yes = pygame.Rect(0, 0, 0, 0)
         self._dlg_confirm_no = pygame.Rect(0, 0, 0, 0)
@@ -273,6 +278,8 @@ class Renderer:
         star_ids = board.star_vertex_ids()
         r = max(3, int(self.unit_w * 0.22))
         for vid in star_ids:
+            if board.vertex_on_board_outline(vid):
+                continue
             px, py = self._vertex_px[vid]
             pygame.draw.circle(surf, C_STAR_DOT, (int(px), int(py)), r)
 
@@ -417,37 +424,69 @@ class Renderer:
     # New game confirmation
     # ------------------------------------------------------------------
 
+    def sync_new_game_size_default(self) -> None:
+        """When opening the dialog, default size = current if allowed, else 15."""
+        s = self.game.size
+        self.new_game_board_size = s if s in NEW_GAME_SIZE_OPTIONS else NEW_GAME_SIZE_OPTIONS[-1]
+
     def _draw_confirm_new_game_dialog(self):
         W, H = self.screen.get_size()
         overlay = pygame.Surface((W, H), pygame.SRCALPHA)
         overlay.fill((0, 0, 0, 160))
         self.screen.blit(overlay, (0, 0))
 
-        box_w, box_h = 400, 228
+        box_w, box_h = 400, 300
         box = pygame.Rect(W // 2 - box_w // 2, H // 2 - box_h // 2, box_w, box_h)
         self._dlg_confirm_box = box
         pygame.draw.rect(self.screen, (80, 50, 20), box, border_radius=12)
         pygame.draw.rect(self.screen, C_BTN_BORDER, box, 2, border_radius=12)
 
         cx = W // 2
-        y = box.top + 28
+        y = box.top + 22
         for line in ("Start a new game?", "The current game will be lost."):
             t = self._font_med.render(line, True, C_TEXT)
             self.screen.blit(t, t.get_rect(centerx=cx, top=y))
-            y += 28
-        t = self._font_small.render("Enter confirm · Esc cancel", True, C_TEXT_DIM)
+            y += 26
+
+        t = self._font_small.render("Board size", True, C_TEXT_DIM)
         self.screen.blit(t, t.get_rect(centerx=cx, top=y))
         y += 22
+
+        self._dlg_size_btns = {}
+        sw, sh = 96, 36
+        sgap = 10
+        row_w = len(NEW_GAME_SIZE_OPTIONS) * sw + (len(NEW_GAME_SIZE_OPTIONS) - 1) * sgap
+        x_sz = cx - row_w // 2
+        mouse_pos = pygame.mouse.get_pos()
+        for i, sz in enumerate(NEW_GAME_SIZE_OPTIONS):
+            rect = pygame.Rect(x_sz + i * (sw + sgap), y, sw, sh)
+            self._dlg_size_btns[sz] = rect
+            selected = sz == self.new_game_board_size
+            hov = rect.collidepoint(mouse_pos)
+            if selected:
+                bg = C_BTN_HOV if hov else C_BTN_BG
+                border_w = 2
+            else:
+                bg = (95, 65, 30) if hov else (75, 50, 22)
+                border_w = 1
+            pygame.draw.rect(self.screen, bg, rect, border_radius=8)
+            pygame.draw.rect(self.screen, C_BTN_BORDER, rect, border_w, border_radius=8)
+            t = self._font_med.render(str(sz), True, C_TEXT)
+            self.screen.blit(t, t.get_rect(center=rect.center))
+        y += sh + 16
+
+        t = self._font_small.render("Enter confirm · Esc cancel", True, C_TEXT_DIM)
+        self.screen.blit(t, t.get_rect(centerx=cx, top=y))
+        y += 20
 
         btn_w, btn_h = 140, 40
         gap = 24
         total_w = btn_w * 2 + gap
         x0 = cx - total_w // 2
-        y_btn = box.bottom - btn_h - 24
+        y_btn = box.bottom - btn_h - 20
 
         self._dlg_confirm_no = pygame.Rect(x0, y_btn, btn_w, btn_h)
         self._dlg_confirm_yes = pygame.Rect(x0 + btn_w + gap, y_btn, btn_w, btn_h)
-        mouse_pos = pygame.mouse.get_pos()
 
         for rect, label, is_primary in (
             (self._dlg_confirm_no, "Cancel", False),
@@ -519,6 +558,10 @@ class Renderer:
                 return "new_game_confirm"
             if self._dlg_confirm_no.collidepoint(pos):
                 return "new_game_cancel"
+            for sz, rect in self._dlg_size_btns.items():
+                if rect.collidepoint(pos):
+                    self.new_game_board_size = sz
+                    return None
             if not self._dlg_confirm_box.collidepoint(pos):
                 return "new_game_cancel"
             return None

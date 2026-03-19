@@ -14,11 +14,11 @@ from src.rules import IllegalMoveError
 WINDOW_W = 1100
 WINDOW_H = 800
 FPS = 60
-BOARD_SIZE = 14
+DEFAULT_BOARD_SIZE = 15
 
 
-def new_game() -> tuple[Game, Renderer, pygame.Surface]:
-    game = Game(size=BOARD_SIZE)
+def new_game(size: int = DEFAULT_BOARD_SIZE) -> tuple[Game, Renderer, pygame.Surface]:
+    game = Game(size=size)
     screen = pygame.display.get_surface()
     renderer = Renderer(screen, game)
     return game, renderer
@@ -62,7 +62,7 @@ def main():
     clock = pygame.time.Clock()
     sounds: GameSounds = load_game_sounds()
 
-    game, renderer = new_game()
+    game, renderer = new_game(DEFAULT_BOARD_SIZE)
     # undo: snapshot before each move (play / pass, both colors)
     undo_stack: list[Game] = []
     # transient error line in panel
@@ -125,10 +125,14 @@ def main():
                         game_nonce += 1  # drop in-flight AI result
                 elif result == "new_game_prompt":
                     renderer.confirm_new_game = True
+                    renderer.sync_new_game_size_default()
                 elif result == "new_game_confirm":
+                    sz = renderer.new_game_board_size
+                    vs_ai = renderer.vs_ai
                     renderer.confirm_new_game = False
                     game_nonce += 1
-                    game, renderer = new_game()
+                    game, renderer = new_game(sz)
+                    renderer.vs_ai = vs_ai
                     undo_stack.clear()
                     error_msg = ""
                     error_timer = 0
@@ -173,14 +177,18 @@ def main():
                 elif event.key == pygame.K_n:
                     if not renderer.confirm_new_game:
                         renderer.confirm_new_game = True
+                        renderer.sync_new_game_size_default()
                 elif event.key == pygame.K_ESCAPE:
                     if renderer.confirm_new_game:
                         renderer.confirm_new_game = False
                 elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                     if renderer.confirm_new_game:
+                        sz = renderer.new_game_board_size
+                        vs_ai = renderer.vs_ai
                         renderer.confirm_new_game = False
                         game_nonce += 1
-                        game, renderer = new_game()
+                        game, renderer = new_game(sz)
+                        renderer.vs_ai = vs_ai
                         undo_stack.clear()
                         error_msg = ""
                         error_timer = 0
