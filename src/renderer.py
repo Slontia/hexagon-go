@@ -44,6 +44,23 @@ C_PANEL_BG   = (70,  42,  14)
 # Board sizes offered in the new-game dialog
 NEW_GAME_SIZE_OPTIONS = (5, 10, 15)
 
+# Right panel: fixed Y positions (from top of window) so UI does not jump
+PANEL_PAD_X = 15
+PANEL_Y_TITLE = 26
+PANEL_Y_LINE1 = 64
+PANEL_Y_STATUS1 = 76
+PANEL_Y_STATUS2 = 98
+PANEL_Y_LINE2 = 124
+PANEL_Y_BOARDSZ = 138
+PANEL_Y_MOVE = 162
+PANEL_Y_LINE3 = 188
+PANEL_Y_RULE_TOP = 202
+PANEL_RULE_DY = 20
+PANEL_RULE_COUNT = 6
+PANEL_BTN_H = 40
+PANEL_BTN_GAP = 12
+PANEL_BTN_BOTTOM_MARGIN = 20
+
 
 class Renderer:
     def __init__(self, screen: pygame.Surface, game: Game):
@@ -70,6 +87,7 @@ class Renderer:
         self._btn_undo = pygame.Rect(0, 0, 0, 0)
         self._btn_new  = pygame.Rect(0, 0, 0, 0)
         self._btn_ai = pygame.Rect(0, 0, 0, 0)
+        self._panel_buttons_top = 0
         # new-game confirmation modal
         self.confirm_new_game = False
         self.new_game_board_size: int = NEW_GAME_SIZE_OPTIONS[-1]
@@ -308,52 +326,79 @@ class Renderer:
     # Right panel
     # ------------------------------------------------------------------
 
+    def _layout_panel_buttons(self, panel_x: int, H: int) -> None:
+        """Anchor the four buttons from the bottom so they never shift vertically."""
+        x = panel_x + PANEL_PAD_X
+        btn_w = self.panel_w - 2 * PANEL_PAD_X
+        y = H - PANEL_BTN_BOTTOM_MARGIN - PANEL_BTN_H
+        self._btn_new = pygame.Rect(x, y, btn_w, PANEL_BTN_H)
+        y -= PANEL_BTN_H + PANEL_BTN_GAP
+        self._btn_undo = pygame.Rect(x, y, btn_w, PANEL_BTN_H)
+        y -= PANEL_BTN_H + PANEL_BTN_GAP
+        self._btn_pass = pygame.Rect(x, y, btn_w, PANEL_BTN_H)
+        y -= PANEL_BTN_H + PANEL_BTN_GAP
+        self._btn_ai = pygame.Rect(x, y, btn_w, PANEL_BTN_H)
+        self._panel_buttons_top = y
+
     def _draw_panel(self):
         W, H = self.screen.get_size()
         panel_x = self.board_area_w
+        self._layout_panel_buttons(panel_x, H)
+
         pygame.draw.rect(self.screen, C_PANEL_BG,
                          pygame.Rect(panel_x, 0, self.panel_w, H))
         pygame.draw.line(self.screen, C_BOUNDARY, (panel_x, 0), (panel_x, H), 2)
 
-        x = panel_x + 15
-        y = 30
+        x = panel_x + PANEL_PAD_X
+        x_right = W - PANEL_PAD_X
 
         t = self._font_large.render("Hex Go", True, C_TEXT)
-        self.screen.blit(t, (x, y))
-        y += 45
+        self.screen.blit(t, (x, PANEL_Y_TITLE))
 
-        pygame.draw.line(self.screen, C_LINE, (panel_x + 10, y), (W - 10, y), 1)
-        y += 15
+        pygame.draw.line(
+            self.screen, C_LINE, (panel_x + 10, PANEL_Y_LINE1), (x_right, PANEL_Y_LINE1), 1
+        )
 
         if not self.game.over:
             player_label = "Black to play" if self.game.current_player == BLACK else "White to play"
             ind_color = C_BLACK_IND if self.game.current_player == BLACK else C_WHITE_IND
-            ind_rect = pygame.Rect(x, y + 3, 16, 16)
+            ind_rect = pygame.Rect(x, PANEL_Y_STATUS1 + 2, 16, 16)
             pygame.draw.rect(self.screen, ind_color, ind_rect, border_radius=3)
             pygame.draw.rect(self.screen, C_LINE, ind_rect, 1, border_radius=3)
             t = self._font_med.render(player_label, True, C_TEXT)
-            self.screen.blit(t, (x + 24, y))
-            y += 40
+            self.screen.blit(t, (x + 24, PANEL_Y_STATUS1))
             if self.ai_thinking:
                 t2 = self._font_small.render("AI thinking…", True, C_TEXT_DIM)
-                self.screen.blit(t2, (x, y))
-                y += 22
+                self.screen.blit(t2, (x, PANEL_Y_STATUS2))
         else:
-            y += 5
+            t = self._font_med.render("Game over", True, C_TEXT)
+            self.screen.blit(t, (x, PANEL_Y_STATUS1))
+            scores = self.game.scores or {}
+            b = scores.get(BLACK, 0)
+            w = scores.get(WHITE, 0)
+            winner = self.game.winner
+            if winner == BLACK:
+                sub = "Black wins"
+            elif winner == WHITE:
+                sub = "White wins"
+            else:
+                sub = "Draw"
+            t2 = self._font_small.render(f"{sub}  ({b} – {w})", True, C_TEXT_DIM)
+            self.screen.blit(t2, (x, PANEL_Y_STATUS2))
 
-        pygame.draw.line(self.screen, C_LINE, (panel_x + 10, y), (W - 10, y), 1)
-        y += 15
+        pygame.draw.line(
+            self.screen, C_LINE, (panel_x + 10, PANEL_Y_LINE2), (x_right, PANEL_Y_LINE2), 1
+        )
 
         t = self._font_small.render(f"Board size: {self.game.size}", True, C_TEXT_DIM)
-        self.screen.blit(t, (x, y))
-        y += 25
+        self.screen.blit(t, (x, PANEL_Y_BOARDSZ))
 
         t = self._font_small.render(f"Move: {len(self.game.history) - 1}", True, C_TEXT_DIM)
-        self.screen.blit(t, (x, y))
-        y += 35
+        self.screen.blit(t, (x, PANEL_Y_MOVE))
 
-        pygame.draw.line(self.screen, C_LINE, (panel_x + 10, y), (W - 10, y), 1)
-        y += 12
+        pygame.draw.line(
+            self.screen, C_LINE, (panel_x + 10, PANEL_Y_LINE3), (x_right, PANEL_Y_LINE3), 1
+        )
 
         rules = [
             "Click a vertex to",
@@ -363,20 +408,16 @@ class Renderer:
             "Two passes in a row",
             "ends the game.",
         ]
-        for line in rules:
+        for i, line in enumerate(rules[:PANEL_RULE_COUNT]):
+            ry = PANEL_Y_RULE_TOP + i * PANEL_RULE_DY
             t = self._font_small.render(line, True, C_TEXT_DIM)
-            self.screen.blit(t, (x, y))
-            y += 20
+            self.screen.blit(t, (x, ry))
 
-        y += 10
-        pygame.draw.line(self.screen, C_LINE, (panel_x + 10, y), (W - 10, y), 1)
-        y += 15
+        sep_y = max(PANEL_Y_RULE_TOP + PANEL_RULE_COUNT * PANEL_RULE_DY + 8, self._panel_buttons_top - 14)
+        pygame.draw.line(self.screen, C_LINE, (panel_x + 10, sep_y), (x_right, sep_y), 1)
 
-        btn_w = self.panel_w - 30
-        btn_h = 40
         mouse_pos = pygame.mouse.get_pos()
 
-        self._btn_ai = pygame.Rect(x, y, btn_w, btn_h)
         ai_on = self.vs_ai
         btn_color = C_BTN_HOV if self._btn_ai.collidepoint(mouse_pos) else C_BTN_BG
         pygame.draw.rect(self.screen, btn_color, self._btn_ai, border_radius=6)
@@ -384,9 +425,7 @@ class Renderer:
         ai_label = "vs AI (White): ON" if ai_on else "vs AI (White): OFF"
         t = self._font_med.render(ai_label, True, C_TEXT)
         self.screen.blit(t, t.get_rect(center=self._btn_ai.center))
-        y += btn_h + 12
 
-        self._btn_pass = pygame.Rect(x, y, btn_w, btn_h)
         pass_off = self._pass_disabled()
         if pass_off:
             btn_color = (75, 50, 20)
@@ -398,9 +437,7 @@ class Renderer:
         pygame.draw.rect(self.screen, C_BTN_BORDER, self._btn_pass, 1, border_radius=6)
         t = self._font_med.render("Pass", True, lbl_col)
         self.screen.blit(t, t.get_rect(center=self._btn_pass.center))
-        y += btn_h + 12
 
-        self._btn_undo = pygame.Rect(x, y, btn_w, btn_h)
         if self.undo_enabled:
             btn_color = C_BTN_HOV if self._btn_undo.collidepoint(mouse_pos) else C_BTN_BG
             lbl_col = C_TEXT
@@ -411,9 +448,7 @@ class Renderer:
         pygame.draw.rect(self.screen, C_BTN_BORDER, self._btn_undo, 1, border_radius=6)
         t = self._font_med.render("Undo", True, lbl_col)
         self.screen.blit(t, t.get_rect(center=self._btn_undo.center))
-        y += btn_h + 12
 
-        self._btn_new = pygame.Rect(x, y, btn_w, btn_h)
         btn_color = C_BTN_HOV if self._btn_new.collidepoint(mouse_pos) else C_BTN_BG
         pygame.draw.rect(self.screen, btn_color, self._btn_new, border_radius=6)
         pygame.draw.rect(self.screen, C_BTN_BORDER, self._btn_new, 1, border_radius=6)
