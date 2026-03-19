@@ -52,7 +52,7 @@ class Game:
             raise GameOver("Game is already over")
 
         new_board = apply_move(
-            self.board, vertex_id, self.current_player, self.history
+            self.board, vertex_id, self.current_player, set(self.history)
         )
 
         placed = self.board.empty_cells_of_vertex(vertex_id)
@@ -93,3 +93,17 @@ class Game:
 
     def has_legal_move(self) -> bool:
         return len(self.legal_vertices()) > 0
+
+    def copy_state(self) -> "Game":
+        """深拷贝局面，供 MCTS 等模拟使用（不会再次执行 __post_init__ 写入 history）。"""
+        g = Game.__new__(Game)
+        g.size = self.size
+        g.board = self.board.copy()
+        g.current_player = self.current_player
+        g.history = list(self.history)
+        g.consecutive_passes = self.consecutive_passes
+        g.over = self.over
+        g.winner = self.winner
+        g.scores = dict(self.scores) if self.scores else None
+        g.last_placed = list(self.last_placed)
+        return g

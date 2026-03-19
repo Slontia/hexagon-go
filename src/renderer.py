@@ -31,10 +31,8 @@ C_BLACK_P    = (20,  20,  20)
 C_WHITE_P    = (240, 240, 230)
 C_BLACK_OUT  = (60,  60,  60)
 C_WHITE_OUT  = (150, 140, 130)
-C_HOVER_FILL = (220, 200,  80, 130)
 C_LAST_FILL  = (255, 180,  40, 90)
 C_VERTEX_DOT = (90,  52,  18)
-C_VERTEX_HOV = (255, 220,  60)
 C_STAR_DOT   = (50,  25,   5)
 C_TEXT       = (230, 215, 185)
 C_TEXT_DIM   = (160, 130,  80)
@@ -64,8 +62,11 @@ class Renderer:
         self._hover_vid: Optional[int] = None
         self._precompute_pixel()
 
+        self.vs_ai = False  # True 时白方由 MCTS 下
+        self.ai_thinking = False  # 主循环设置：AI 线程在算棋时 True，用于禁止玩家操作与隐藏悬停
         self._btn_pass = pygame.Rect(0, 0, 0, 0)
         self._btn_new  = pygame.Rect(0, 0, 0, 0)
+        self._btn_ai = pygame.Rect(0, 0, 0, 0)
 
     # ------------------------------------------------------------------
     # Layout
@@ -228,17 +229,31 @@ class Renderer:
     # Hover preview
     # ------------------------------------------------------------------
 
+    def _show_hover_preview(self) -> bool:
+        """是否显示棋盘悬停预览：终局、AI 思考中、人机模式下轮到 AI（白）时不显示。"""
+        if self.game.over or self._hover_vid is None:
+            return False
+        if self.ai_thinking:
+            return False
+        if self.vs_ai and self.game.current_player == WHITE:
+            return False
+        return True
+
     def _draw_hover(self, surf: pygame.Surface):
-        if self._hover_vid is None or self.game.over:
+        if not self._show_hover_preview():
             return
         board = self.game.board
         empty = board.empty_cells_of_vertex(self._hover_vid)
         if not empty:
             return
 
+        pl = self.game.current_player
+        fill_rgb = C_BLACK_P if pl == BLACK else C_WHITE_P
+        out_rgb = C_BLACK_OUT if pl == BLACK else C_WHITE_OUT
         hi = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
         for cell in empty:
-            pygame.draw.polygon(hi, (*C_HOVER_FILL[:3], 140), self._cell_poly[cell])
+            pygame.draw.polygon(hi, (*fill_rgb, 150), self._cell_poly[cell])
+            pygame.draw.polygon(hi, (*out_rgb, 200), self._cell_poly[cell], 2)
         surf.blit(hi, (0, 0))
 
     # ------------------------------------------------------------------
@@ -259,17 +274,20 @@ class Renderer:
 
     def _draw_vertices(self):
         """仅高亮鼠标悬停的落子点；非星位交叉点不画圆点。"""
-        if self.game.over:
+        if not self._show_hover_preview():
             return
         board = self.game.board
-        if self._hover_vid is None:
-            return
         vid = self._hover_vid
+        assert vid is not None
         if not board.empty_cells_of_vertex(vid):
             return
+        pl = self.game.current_player
+        fill_rgb = C_BLACK_P if pl == BLACK else C_WHITE_P
+        out_rgb = C_BLACK_OUT if pl == BLACK else C_WHITE_OUT
         px, py = self._vertex_px[vid]
         r_hover = max(5, int(self.unit_w * 0.50))
-        pygame.draw.circle(self.screen, C_VERTEX_HOV, (int(px), int(py)), r_hover)
+        pygame.draw.circle(self.screen, fill_rgb, (int(px), int(py)), r_hover)
+        pygame.draw.circle(self.screen, out_rgb, (int(px), int(py)), r_hover, 2)
 
     # ------------------------------------------------------------------
     # Right panel
@@ -301,6 +319,10 @@ class Renderer:
             t = self._font_med.render(player_label, True, C_TEXT)
             self.screen.blit(t, (x + 24, y))
             y += 40
+            if self.ai_thinking and self.vs_ai:
+                t2 = self._font_small.render("AI thinking…", True, C_TEXT_DIM)
+                self.screen.blit(t2, (x, y))
+                y += 22
         else:
             y += 5
 
@@ -338,6 +360,16 @@ class Renderer:
         btn_w = self.panel_w - 30
         btn_h = 40
         mouse_pos = pygame.mouse.get_pos()
+
+        self._btn_ai = pygame.Rect(x, y, btn_w, btn_h)
+        ai_on = self.vs_ai
+        btn_color = C_BTN_HOV if self._btn_ai.collidepoint(mouse_pos) else C_BTN_BG
+        pygame.draw.rect(self.screen, btn_color, self._btn_ai, border_radius=6)
+        pygame.draw.rect(self.screen, C_BTN_BORDER, self._btn_ai, 1, border_radius=6)
+        ai_label = "vs AI (White): ON" if ai_on else "vs AI (White): OFF"
+        t = self._font_med.render(ai_label, True, C_TEXT)
+        self.screen.blit(t, t.get_rect(center=self._btn_ai.center))
+        y += btn_h + 12
 
         self._btn_pass = pygame.Rect(x, y, btn_w, btn_h)
         btn_color = C_BTN_HOV if self._btn_pass.collidepoint(mouse_pos) else C_BTN_BG
@@ -401,11 +433,19 @@ class Renderer:
         self._hover_vid = self._find_nearest_vertex(pos)
 
     def handle_click(self, pos: tuple[int, int]) -> Optional[str]:
+        if self._btn_ai.collidepoint(pos):
+            return "toggle_ai"
         if self._btn_pass.collidepoint(pos):
+            if self.vs_ai and self.game.current_player == WHITE:
+                return None
             return "pass"
         if self._btn_new.collidepoint(pos):
             return "new_game"
         if self.game.over:
+            return None
+        if self.ai_thinking:
+            return None
+        if self.vs_ai and self.game.current_player == WHITE:
             return None
         vid = self._find_nearest_vertex(pos)
         if vid is not None and self.game.board.empty_cells_of_vertex(vid):

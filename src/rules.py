@@ -18,7 +18,7 @@ class IllegalMoveError(Exception):
 
 
 def apply_move(board: Board, vertex_id: int, color: str,
-               history: list[int]) -> Board:
+               history_hashes: set[int]) -> Board:
     """
     在 board 上执行一手棋，返回新棋盘状态。
     若落子非法则抛出 IllegalMoveError。
@@ -45,12 +45,43 @@ def apply_move(board: Board, vertex_id: int, color: str,
     # 再提己方死子
     _remove_dead(new_board, color)
 
-    # Ko 检测
+    # Ko 检测（用 set，避免模拟时 O(历史长度) 拖慢）
     h = new_board.state_hash()
-    if h in history:
+    if h in history_hashes:
         raise IllegalMoveError("Forbidden: repeated board position (Ko rule)")
 
     return new_board
+
+
+def apply_move_no_ko(board: Board, vertex_id: int, color: str) -> Board:
+    """
+    与 apply_move 相同但不检查 Ko，供 MCTS 随机模拟等高频路径使用。
+    """
+    empty = board.empty_cells_of_vertex(vertex_id)
+    if not empty:
+        raise IllegalMoveError("No empty cells adjacent to this vertex")
+
+    new_board = board.copy()
+    for cell in empty:
+        new_board.set(cell, color)
+
+    _remove_dead(new_board, opponent(color))
+    _remove_dead(new_board, color)
+    return new_board
+
+
+def get_legal_vertices_fast(board: Board, color: str) -> list[int]:
+    """合法点枚举（不做 Ko），用于 rollout。"""
+    legal = []
+    for vid in board.vertices():
+        if not board.empty_cells_of_vertex(vid):
+            continue
+        try:
+            apply_move_no_ko(board, vid, color)
+            legal.append(vid)
+        except IllegalMoveError:
+            pass
+    return legal
 
 
 def _remove_dead(board: Board, color: str):
@@ -69,12 +100,13 @@ def get_legal_vertices(board: Board, color: str, history: list[int]) -> list[int
     """
     返回当前局面下，color 方可以合法落子的所有顶点 id 列表。
     """
+    history_hashes = set(history)
     legal = []
     for vid in board.vertices():
         if not board.empty_cells_of_vertex(vid):
             continue
         try:
-            apply_move(board, vid, color, history)
+            apply_move(board, vid, color, history_hashes)
             legal.append(vid)
         except IllegalMoveError:
             pass

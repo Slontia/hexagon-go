@@ -2,9 +2,13 @@
 六边形围棋变种 - 单机版入口
 """
 
+import queue
 import sys
+import threading
 import pygame
+from src.board import WHITE
 from src.game import Game, GameOver
+from src.mcts_ai import PASS_ACTION, choose_move_mcts
 from src.renderer import Renderer
 from src.rules import IllegalMoveError
 
@@ -21,6 +25,37 @@ def new_game() -> tuple[Game, Renderer, pygame.Surface]:
     return game, renderer
 
 
+class AiWorker:
+    """后台线程跑 MCTS，避免主循环卡死；用 job_nonce 丢弃新开局后的过期结果。"""
+
+    def __init__(self) -> None:
+        self._q: queue.Queue = queue.Queue(maxsize=1)
+        self._thread: threading.Thread | None = None
+
+    def busy(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self, snapshot: Game, job_nonce: int) -> None:
+        if self.busy():
+            return
+
+        def run() -> None:
+            try:
+                action = choose_move_mcts(snapshot, iterations=100)
+                self._q.put((job_nonce, "ok", action))
+            except Exception as e:  # noqa: BLE001
+                self._q.put((job_nonce, "err", e))
+
+        self._thread = threading.Thread(target=run, daemon=True)
+        self._thread.start()
+
+    def poll(self):
+        try:
+            return self._q.get_nowait()
+        except queue.Empty:
+            return None
+
+
 def main():
     pygame.init()
     pygame.display.set_caption("六边形围棋变种")
@@ -31,12 +66,35 @@ def main():
     # 错误提示信息（短暂显示）
     error_msg: str = ""
     error_timer: int = 0
+    game_nonce: int = 0
+    ai_worker = AiWorker()
 
     running = True
     while running:
         dt = clock.tick(FPS)
         if error_timer > 0:
             error_timer -= dt
+
+        # 先处理已算完的 AI 着法（再处理输入，避免同一帧竞态）
+        while True:
+            got = ai_worker.poll()
+            if got is None:
+                break
+            job_nonce, kind, data = got
+            if job_nonce != game_nonce:
+                continue
+            if not renderer.vs_ai:
+                continue
+            if kind == "ok":
+                action = data
+                try:
+                    if action == PASS_ACTION:
+                        game.pass_turn()
+                    else:
+                        game.play(action)
+                except (GameOver, IllegalMoveError, RuntimeError):
+                    pass
+            # kind == "err": 静默忽略
 
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
@@ -52,7 +110,12 @@ def main():
                         game.pass_turn()
                     except GameOver:
                         pass
+                elif result == "toggle_ai":
+                    renderer.vs_ai = not renderer.vs_ai
+                    if not renderer.vs_ai:
+                        game_nonce += 1  # 取消尚未返回的 AI 着法
                 elif result == "new_game":
+                    game_nonce += 1
                     game, renderer = new_game()
                     error_msg = ""
                     error_timer = 0
@@ -68,17 +131,30 @@ def main():
 
             elif event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_p:
-                    # P 键 pass
-                    try:
-                        game.pass_turn()
-                    except GameOver:
+                    # P 键 pass（人机模式下不可替白方 pass）
+                    if renderer.vs_ai and game.current_player == WHITE:
                         pass
+                    else:
+                        try:
+                            game.pass_turn()
+                        except GameOver:
+                            pass
                 elif event.key == pygame.K_n:
                     # N 键新游戏
+                    game_nonce += 1
                     game, renderer = new_game()
                     error_msg = ""
                     error_timer = 0
 
+        # 人机：白方 MCTS 在后台跑，主循环继续刷新画面
+        if (
+            renderer.vs_ai
+            and not game.over
+            and game.current_player == WHITE
+            and not ai_worker.busy()
+        ):
+            ai_worker.start(game.copy_state(), game_nonce)
+        renderer.ai_thinking = ai_worker.busy()
         renderer.draw()
 
         # 显示错误提示
