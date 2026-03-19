@@ -138,17 +138,21 @@ def main():
                     if not renderer.vs_ai:
                         game_nonce += 1  # drop in-flight AI result
                         ai_worker.cancel_current()
+                elif result == "toggle_positional":
+                    renderer.show_positional_judgment = not renderer.show_positional_judgment
                 elif result == "new_game_prompt":
                     renderer.confirm_new_game = True
                     renderer.sync_new_game_size_default()
                 elif result == "new_game_confirm":
                     sz = renderer.new_game_board_size
                     vs_ai = renderer.vs_ai
+                    pj = renderer.show_positional_judgment
                     renderer.confirm_new_game = False
                     game_nonce += 1
                     ai_worker.cancel_current()
                     game, renderer = new_game(sz)
                     renderer.vs_ai = vs_ai
+                    renderer.show_positional_judgment = pj
                     undo_stack.clear()
                     error_msg = ""
                     error_timer = 0
@@ -217,11 +221,13 @@ def main():
                     if renderer.confirm_new_game:
                         sz = renderer.new_game_board_size
                         vs_ai = renderer.vs_ai
+                        pj = renderer.show_positional_judgment
                         renderer.confirm_new_game = False
                         game_nonce += 1
                         ai_worker.cancel_current()
                         game, renderer = new_game(sz)
                         renderer.vs_ai = vs_ai
+                        renderer.show_positional_judgment = pj
                         undo_stack.clear()
                         error_msg = ""
                         error_timer = 0

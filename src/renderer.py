@@ -16,6 +16,7 @@ from typing import Optional
 
 from .board import Board, BLACK, WHITE
 from .game import Game
+from .positional import compute_positional_overlay
 
 # -----------------------------------------------------------------------
 # Color constants
@@ -32,6 +33,10 @@ C_LAST_FILL  = (255, 180,  40, 90)
 C_LAST_VERTEX_RING = (80, 200, 255)  # last-move vertex ring (distinct from cell highlight)
 C_VERTEX_DOT = (90,  52,  18)
 C_STAR_DOT   = (50,  25,   5)
+# Territory overlay: must read clearly on C_BOARD_BG (tan); off-white alone is invisible.
+C_TERR_WHITE_FILL = (255, 252, 248)
+C_TERR_WHITE_RING = (40,  65, 140)  # navy outline so white territory pops on wood
+C_TERR_BLACK_RING = (210, 190, 160)  # light halo so black dots aren’t confused with neutral
 C_TEXT       = (230, 215, 185)
 C_TEXT_DIM   = (160, 130,  80)
 C_BTN_BG     = (120,  80,  30)
@@ -83,9 +88,14 @@ class Renderer:
         self.vs_ai = False  # if True, White is played by MCTS
         self.ai_thinking = False  # main loop: True while AI thread runs on White's turn
         self.undo_enabled = False  # main loop: True when undo snapshot exists and allowed
+        self.show_positional_judgment = False  # territory + atari/dead hints on triangles
+        self._positional_hash: Optional[int] = None
+        self._positional_territory: dict = {}
+        self._positional_dead: dict = {}
         self._btn_pass = pygame.Rect(0, 0, 0, 0)
         self._btn_undo = pygame.Rect(0, 0, 0, 0)
         self._btn_new  = pygame.Rect(0, 0, 0, 0)
+        self._btn_positional = pygame.Rect(0, 0, 0, 0)
         self._btn_ai = pygame.Rect(0, 0, 0, 0)
         self._panel_buttons_top = 0
         # new-game confirmation modal
@@ -196,7 +206,10 @@ class Renderer:
         # 7. Re-draw outline
         self._draw_board_outline()
 
-        # 8. Vertex dots and UI
+        # 8. Territory / atari overlay (after mask so dots are not covered)
+        self._draw_positional_judgment(self.screen)
+
+        # 9. Vertex dots and UI
         self._draw_vertices()
         self._draw_panel()
         if self.game.over:
@@ -244,6 +257,66 @@ class Renderer:
 
             pygame.draw.polygon(surf, fill, poly)
             pygame.draw.polygon(surf, outline, poly, 2)
+
+    def _draw_positional_judgment(self, surf: pygame.Surface):
+        """
+        Dots per triangle: influence (BFS through empty / same color, blocked by
+        opponent) on empty cells, plus atari hints. Contested empties unmarked.
+        """
+        if not self.show_positional_judgment:
+            return
+        board = self.game.board
+        h = board.state_hash()
+        if self._positional_hash != h:
+            self._positional_territory, self._positional_dead = compute_positional_overlay(board)
+            self._positional_hash = h
+
+        r_owned = max(4, int(self.unit_w * 0.15))
+        r_dead = max(5, int(self.unit_w * 0.16))
+
+        for cell in board.all_cells():
+            poly = self._cell_poly.get(cell)
+            if not poly:
+                continue
+            cx = sum(p[0] for p in poly) / len(poly)
+            cy = sum(p[1] for p in poly) / len(poly)
+            ix, iy = int(round(cx)), int(round(cy))
+
+            if cell in self._positional_dead:
+                dc = self._positional_dead[cell]
+                if dc == BLACK:
+                    pygame.draw.circle(surf, C_BLACK_P, (ix, iy), r_dead)
+                    pygame.draw.circle(
+                        surf,
+                        C_TERR_BLACK_RING,
+                        (ix, iy),
+                        r_dead,
+                        max(1, (r_dead + 2) // 5),
+                    )
+                else:
+                    pygame.draw.circle(surf, C_TERR_WHITE_FILL, (ix, iy), r_dead)
+                    pygame.draw.circle(
+                        surf,
+                        C_TERR_WHITE_RING,
+                        (ix, iy),
+                        r_dead,
+                        max(2, (r_dead + 2) // 4),
+                    )
+                continue
+
+            if board.get(cell) is not None:
+                continue
+
+            owner = self._positional_territory.get(cell)
+            ring_w = max(2, (r_owned + 2) // 4)
+            if owner == BLACK:
+                pygame.draw.circle(surf, C_BLACK_P, (ix, iy), r_owned)
+                pygame.draw.circle(
+                    surf, C_TERR_BLACK_RING, (ix, iy), r_owned, max(1, ring_w - 1)
+                )
+            elif owner == WHITE:
+                pygame.draw.circle(surf, C_TERR_WHITE_FILL, (ix, iy), r_owned)
+                pygame.draw.circle(surf, C_TERR_WHITE_RING, (ix, iy), r_owned, ring_w)
 
     # ------------------------------------------------------------------
     # Hover preview
@@ -337,6 +410,8 @@ class Renderer:
         y -= PANEL_BTN_H + PANEL_BTN_GAP
         self._btn_pass = pygame.Rect(x, y, btn_w, PANEL_BTN_H)
         y -= PANEL_BTN_H + PANEL_BTN_GAP
+        self._btn_positional = pygame.Rect(x, y, btn_w, PANEL_BTN_H)
+        y -= PANEL_BTN_H + PANEL_BTN_GAP
         self._btn_ai = pygame.Rect(x, y, btn_w, PANEL_BTN_H)
         self._panel_buttons_top = y
 
@@ -417,6 +492,14 @@ class Renderer:
         pygame.draw.line(self.screen, C_LINE, (panel_x + 10, sep_y), (x_right, sep_y), 1)
 
         mouse_pos = pygame.mouse.get_pos()
+
+        pj_on = self.show_positional_judgment
+        btn_color = C_BTN_HOV if self._btn_positional.collidepoint(mouse_pos) else C_BTN_BG
+        pygame.draw.rect(self.screen, btn_color, self._btn_positional, border_radius=6)
+        pygame.draw.rect(self.screen, C_BTN_BORDER, self._btn_positional, 1, border_radius=6)
+        pj_label = "Territory: ON" if pj_on else "Territory: OFF"
+        t = self._font_med.render(pj_label, True, C_TEXT)
+        self.screen.blit(t, t.get_rect(center=self._btn_positional.center))
 
         ai_on = self.vs_ai
         btn_color = C_BTN_HOV if self._btn_ai.collidepoint(mouse_pos) else C_BTN_BG
@@ -602,6 +685,8 @@ class Renderer:
             return None
         if self._btn_ai.collidepoint(pos):
             return "toggle_ai"
+        if self._btn_positional.collidepoint(pos):
+            return "toggle_positional"
         if self._btn_pass.collidepoint(pos):
             if self._pass_disabled():
                 return None
