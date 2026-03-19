@@ -65,6 +65,8 @@ def main():
     sounds: GameSounds = load_game_sounds()
 
     game, renderer = new_game()
+    # 悔棋：每步前的局面快照（含 pass / 双方落子）
+    undo_stack: list[Game] = []
     # 错误提示信息（短暂显示）
     error_msg: str = ""
     error_timer: int = 0
@@ -90,12 +92,15 @@ def main():
             if kind == "ok":
                 action = data
                 try:
+                    undo_stack.append(game.copy_state())
                     if action == PASS_ACTION:
                         game.pass_turn()
                     else:
                         _placed, cap = game.play(action)
                         play_move_feedback(sounds, cap)
                 except (GameOver, IllegalMoveError, RuntimeError):
+                    if undo_stack:
+                        undo_stack.pop()
                     pass
             # kind == "err": 静默忽略
 
@@ -110,8 +115,11 @@ def main():
                 result = renderer.handle_click(event.pos)
                 if result == "pass":
                     try:
+                        undo_stack.append(game.copy_state())
                         game.pass_turn()
                     except GameOver:
+                        if undo_stack:
+                            undo_stack.pop()
                         pass
                 elif result == "toggle_ai":
                     renderer.vs_ai = not renderer.vs_ai
@@ -120,16 +128,27 @@ def main():
                 elif result == "new_game":
                     game_nonce += 1
                     game, renderer = new_game()
+                    undo_stack.clear()
                     error_msg = ""
                     error_timer = 0
+                elif result == "undo":
+                    if undo_stack and not ai_worker.busy():
+                        game_nonce += 1
+                        prev = undo_stack.pop()
+                        game.restore_snapshot(prev)
+                        error_msg = ""
+                        error_timer = 0
                 elif isinstance(result, tuple) and result[0] == "move":
                     vid = result[1]
                     try:
+                        undo_stack.append(game.copy_state())
                         _placed, cap = game.play(vid)
                         play_move_feedback(sounds, cap)
                         error_msg = ""
                         error_timer = 0
                     except IllegalMoveError as e:
+                        if undo_stack:
+                            undo_stack.pop()
                         error_msg = str(e)
                         error_timer = 2500  # 显示 2.5 秒
 
@@ -140,16 +159,19 @@ def main():
                         pass
                     else:
                         try:
+                            undo_stack.append(game.copy_state())
                             game.pass_turn()
                         except GameOver:
+                            if undo_stack:
+                                undo_stack.pop()
                             pass
                 elif event.key == pygame.K_n:
                     # N 键新游戏
                     game_nonce += 1
                     game, renderer = new_game()
+                    undo_stack.clear()
                     error_msg = ""
                     error_timer = 0
-
         # 人机：白方 MCTS 在后台跑，主循环继续刷新画面
         if (
             renderer.vs_ai
@@ -159,6 +181,7 @@ def main():
         ):
             ai_worker.start(game.copy_state(), game_nonce)
         renderer.ai_thinking = ai_worker.busy()
+        renderer.undo_enabled = bool(undo_stack) and not ai_worker.busy()
         renderer.sync_cursor(pygame.mouse.get_pos())
         renderer.draw()
 

@@ -65,7 +65,9 @@ class Renderer:
 
         self.vs_ai = False  # True 时白方由 MCTS 下
         self.ai_thinking = False  # 主循环设置：AI 线程在算棋时 True，用于禁止玩家操作与隐藏悬停
+        self.undo_enabled = False  # 主循环设置：有快照且非 AI 思考时可悔棋
         self._btn_pass = pygame.Rect(0, 0, 0, 0)
+        self._btn_undo = pygame.Rect(0, 0, 0, 0)
         self._btn_new  = pygame.Rect(0, 0, 0, 0)
         self._btn_ai = pygame.Rect(0, 0, 0, 0)
 
@@ -392,6 +394,19 @@ class Renderer:
         self.screen.blit(t, t.get_rect(center=self._btn_pass.center))
         y += btn_h + 12
 
+        self._btn_undo = pygame.Rect(x, y, btn_w, btn_h)
+        if self.undo_enabled:
+            btn_color = C_BTN_HOV if self._btn_undo.collidepoint(mouse_pos) else C_BTN_BG
+            lbl_col = C_TEXT
+        else:
+            btn_color = (75, 50, 20)
+            lbl_col = C_TEXT_DIM
+        pygame.draw.rect(self.screen, btn_color, self._btn_undo, border_radius=6)
+        pygame.draw.rect(self.screen, C_BTN_BORDER, self._btn_undo, 1, border_radius=6)
+        t = self._font_med.render("Undo", True, lbl_col)
+        self.screen.blit(t, t.get_rect(center=self._btn_undo.center))
+        y += btn_h + 12
+
         self._btn_new = pygame.Rect(x, y, btn_w, btn_h)
         btn_color = C_BTN_HOV if self._btn_new.collidepoint(mouse_pos) else C_BTN_BG
         pygame.draw.rect(self.screen, btn_color, self._btn_new, border_radius=6)
@@ -404,11 +419,12 @@ class Renderer:
     # ------------------------------------------------------------------
 
     def _draw_game_over(self):
-        overlay = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
+        W, H = self.screen.get_size()
+        # 仅压暗棋盘区，右侧菜单保持原样
+        overlay = pygame.Surface((self.board_area_w, H), pygame.SRCALPHA)
         overlay.fill((0, 0, 0, 150))
         self.screen.blit(overlay, (0, 0))
 
-        W, H = self.screen.get_size()
         cx = self.board_area_w // 2
 
         scores = self.game.scores or {}
@@ -452,6 +468,10 @@ class Renderer:
             if self.vs_ai and self.game.current_player == WHITE:
                 return None
             return "pass"
+        if self._btn_undo.collidepoint(pos):
+            if self.undo_enabled:
+                return "undo"
+            return None
         if self._btn_new.collidepoint(pos):
             return "new_game"
         if self.game.over:

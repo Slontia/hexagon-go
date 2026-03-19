@@ -121,3 +121,16 @@ class Game:
         g.last_placed = list(self.last_placed)
         g.last_move_vertex = self.last_move_vertex
         return g
+
+    def restore_snapshot(self, src: "Game") -> None:
+        """用 src 的局面覆盖当前实例（保持对象 id，供 UI 引用同一 Game）。"""
+        self.size = src.size
+        self.board = src.board.copy()
+        self.current_player = src.current_player
+        self.history = list(src.history)
+        self.consecutive_passes = src.consecutive_passes
+        self.over = src.over
+        self.winner = src.winner
+        self.scores = dict(src.scores) if src.scores else None
+        self.last_placed = list(src.last_placed)
+        self.last_move_vertex = src.last_move_vertex
