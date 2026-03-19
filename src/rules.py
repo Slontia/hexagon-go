@@ -1,15 +1,8 @@
 """
-Game rules module
-
-实现：
-  - 落子逻辑
-  - 死子判断与提子
-  - Ko（全局同形再现）检测
-  - 终局计分
+Rules: play, capture, Ko (global repetition), scoring.
 """
 
 from __future__ import annotations
-from typing import Optional
 from .board import Board, BLACK, WHITE, opponent
 
 
@@ -20,32 +13,28 @@ class IllegalMoveError(Exception):
 def apply_move(board: Board, vertex_id: int, color: str,
                history_hashes: set[int]) -> Board:
     """
-    在 board 上执行一手棋，返回新棋盘状态。
-    若落子非法则抛出 IllegalMoveError。
+    Play at vertex_id for color; return a new board.
+    Raises IllegalMoveError if illegal.
 
-    落子流程：
-      1. 找到顶点周围所有空格
-      2. 若没有空格，非法
-      3. 在临时棋盘上落子
-      4. 先提对方死子，再提己方死子
-      5. Ko 检测：若新盘面在历史中出现过，非法
-      6. 返回新棋盘
+    Steps:
+      1. Adjacent empty cells for this vertex
+      2. If none, illegal
+      3. Copy board, fill those cells with color
+      4. Remove dead opponent groups, then dead own groups
+      5. Ko: if resulting hash is in history_hashes, illegal
+      6. Return new board
     """
     empty = board.empty_cells_of_vertex(vertex_id)
     if not empty:
         raise IllegalMoveError("No empty cells adjacent to this vertex")
 
-    # 在副本上落子
     new_board = board.copy()
     for cell in empty:
         new_board.set(cell, color)
 
-    # 先提对方死子
     _remove_dead(new_board, opponent(color))
-    # 再提己方死子
     _remove_dead(new_board, color)
 
-    # Ko 检测（用 set，避免模拟时 O(历史长度) 拖慢）
     h = new_board.state_hash()
     if h in history_hashes:
         raise IllegalMoveError("Forbidden: repeated board position (Ko rule)")
@@ -54,9 +43,7 @@ def apply_move(board: Board, vertex_id: int, color: str,
 
 
 def apply_move_no_ko(board: Board, vertex_id: int, color: str) -> Board:
-    """
-    与 apply_move 相同但不检查 Ko，供 MCTS 随机模拟等高频路径使用。
-    """
+    """Same as apply_move but no Ko check (fast path for MCTS rollout)."""
     empty = board.empty_cells_of_vertex(vertex_id)
     if not empty:
         raise IllegalMoveError("No empty cells adjacent to this vertex")
@@ -71,7 +58,7 @@ def apply_move_no_ko(board: Board, vertex_id: int, color: str) -> Board:
 
 
 def get_legal_vertices_fast(board: Board, color: str) -> list[int]:
-    """合法点枚举（不做 Ko），用于 rollout。"""
+    """Enumerate legals without Ko (rollout helper)."""
     legal = []
     for vid in board.vertices():
         if not board.empty_cells_of_vertex(vid):
@@ -85,7 +72,7 @@ def get_legal_vertices_fast(board: Board, color: str) -> list[int]:
 
 
 def _remove_dead(board: Board, color: str):
-    """提掉指定颜色的所有死子（原地修改）。"""
+    """Remove all dead groups of color (in place)."""
     visited = set()
     for cell in board.all_cells():
         if board.get(cell) == color and cell not in visited:
@@ -97,9 +84,7 @@ def _remove_dead(board: Board, color: str):
 
 
 def get_legal_vertices(board: Board, color: str, history: list[int]) -> list[int]:
-    """
-    返回当前局面下，color 方可以合法落子的所有顶点 id 列表。
-    """
+    """All vertex ids where color can legally play (with Ko)."""
     history_hashes = set(history)
     legal = []
     for vid in board.vertices():
@@ -115,29 +100,26 @@ def get_legal_vertices(board: Board, color: str, history: list[int]) -> list[int
 
 def score(board: Board) -> dict[str, int]:
     """
-    终局计分：连子带空。
+    Territory: stones plus empty regions touching only one color.
 
-    对每片空白连通块，判断其归属：
-      - 若只与 BLACK 相邻 → 归 BLACK
-      - 若只与 WHITE 相邻 → 归 WHITE
-      - 否则 → 中立（不计分）
+    Each empty connected region:
+      - only adjacent to BLACK -> BLACK
+      - only adjacent to WHITE -> WHITE
+      - otherwise neutral
 
-    返回 {BLACK: int, WHITE: int}
+    Returns {BLACK: int, WHITE: int}.
     """
     counts = {BLACK: 0, WHITE: 0}
 
-    # 统计棋子数
     for cell in board.all_cells():
         c = board.get(cell)
         if c in counts:
             counts[c] += 1
 
-    # 统计围住的空格
     visited_empty: set[tuple[int,int]] = set()
     for cell in board.all_cells():
         if board.get(cell) is not None or cell in visited_empty:
             continue
-        # BFS 空白连通块
         group: set[tuple[int,int]] = set()
         queue = [cell]
         border_colors: set[str] = set()

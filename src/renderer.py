@@ -1,15 +1,12 @@
 """
-Pygame rendering module
+Pygame rendering.
 
-坐标转换：
-  顶点整数坐标 (gx, gy)（2x 缩放）→ 像素坐标
+Grid: vertex integer coords (gx, gy) at 2x scale -> pixels
   px = origin_x + gx * unit_w / 2
   py = origin_y + gy * unit_h
-  其中 unit_h = unit_w * sqrt(3) / 2（等边三角形高度）
+  unit_h = unit_w * sqrt(3) / 2 (equilateral triangle height)
 
-棋盘范围（2x 缩放，平顶正六边形外接矩形）：
-  gx: 0 .. 4*size
-  gy: 0 .. 2*size
+Board: flat-top hex outline, gx: 0 .. 4*size, gy: 0 .. 2*size (2x scale).
 """
 
 from __future__ import annotations
@@ -32,7 +29,7 @@ C_WHITE_P    = (240, 240, 230)
 C_BLACK_OUT  = (60,  60,  60)
 C_WHITE_OUT  = (150, 140, 130)
 C_LAST_FILL  = (255, 180,  40, 90)
-C_LAST_VERTEX_RING = (80, 200, 255)  # 上一手落子顶点标记（与棋子高亮区分）
+C_LAST_VERTEX_RING = (80, 200, 255)  # last-move vertex ring (distinct from cell highlight)
 C_VERTEX_DOT = (90,  52,  18)
 C_STAR_DOT   = (50,  25,   5)
 C_TEXT       = (230, 215, 185)
@@ -63,13 +60,18 @@ class Renderer:
         self._hover_vid: Optional[int] = None
         self._precompute_pixel()
 
-        self.vs_ai = False  # True 时白方由 MCTS 下
-        self.ai_thinking = False  # 主循环设置：AI 线程在算棋时 True，用于禁止玩家操作与隐藏悬停
-        self.undo_enabled = False  # 主循环设置：有快照且非 AI 思考时可悔棋
+        self.vs_ai = False  # if True, White is played by MCTS
+        self.ai_thinking = False  # main loop: True while AI thread is computing
+        self.undo_enabled = False  # main loop: True when undo snapshot exists and allowed
         self._btn_pass = pygame.Rect(0, 0, 0, 0)
         self._btn_undo = pygame.Rect(0, 0, 0, 0)
         self._btn_new  = pygame.Rect(0, 0, 0, 0)
         self._btn_ai = pygame.Rect(0, 0, 0, 0)
+        # new-game confirmation modal
+        self.confirm_new_game = False
+        self._dlg_confirm_box = pygame.Rect(0, 0, 0, 0)
+        self._dlg_confirm_yes = pygame.Rect(0, 0, 0, 0)
+        self._dlg_confirm_no = pygame.Rect(0, 0, 0, 0)
 
     # ------------------------------------------------------------------
     # Layout
@@ -79,23 +81,16 @@ class Renderer:
         board = self.game.board
         s = board.size
 
-        # 顶点坐标范围（2x 缩放）：
-        #   gx: 0 .. 4s-2（最宽处，gy=s 行）
-        #   gy: 0 .. 2s
-        # 像素坐标：
-        #   px = origin_x + gx * unit_w / 2
-        #   py = origin_y + gy * unit_h
-        #   unit_h = unit_w * sqrt(3) / 2
-        #
-        # 棋盘像素宽度 = (4s-2) * unit_w / 2 = (2s-1) * unit_w
-        # 棋盘像素高度 = 2s * unit_h = 2s * unit_w * sqrt(3)/2 = s * sqrt(3) * unit_w
+        # Vertex grid (2x scale): gx 0 .. 4s-2 at widest (gy=s), gy 0 .. 2s
+        # px = origin_x + gx * unit_w / 2, py = origin_y + gy * unit_h
+        # unit_h = unit_w * sqrt(3) / 2
+        # board pixel width = (2s-1)*unit_w, height = s*sqrt(3)*unit_w
 
         margin = 40
         avail_w = self.board_area_w - 2 * margin
         avail_h = self.board_area_h - 2 * margin
 
-        # 平顶正六边形外接矩形：gx 0..4s, gy 0..2s
-        # 宽 = 4s * unit_w/2 = 2s * unit_w，高 = 2s * unit_h
+        # flat-top hex bounding box: gx 0..4s, gy 0..2s
         unit_w_by_w = avail_w / (2 * s)
         unit_w_by_h = avail_h / (s * math.sqrt(3))
         unit_w = min(unit_w_by_w, unit_w_by_h)
@@ -110,11 +105,7 @@ class Renderer:
         self.origin_y = (self.board_area_h - board_px_h) / 2
 
     def _grid_to_px(self, gx: int, gy: int) -> tuple[float, float]:
-        """
-        将整数网格坐标（2x 缩放）转换为像素坐标。
-        px = origin_x + gx * unit_w / 2
-        py = origin_y + gy * unit_h
-        """
+        """Map integer grid coords (2x scale) to pixel coords."""
         px = self.origin_x + gx * self.unit_w / 2
         py = self.origin_y + gy * self.unit_h
         return px, py
@@ -187,6 +178,8 @@ class Renderer:
         self._draw_panel()
         if self.game.over:
             self._draw_game_over()
+        if self.confirm_new_game:
+            self._draw_confirm_new_game_dialog()
         pygame.display.flip()
 
     # ------------------------------------------------------------------
@@ -234,7 +227,7 @@ class Renderer:
     # ------------------------------------------------------------------
 
     def _show_hover_preview(self) -> bool:
-        """是否显示棋盘悬停预览：终局、AI 思考中、人机模式下轮到 AI（白）时不显示。"""
+        """Hover preview off when game over, AI thinking, or vs-AI on White's turn."""
         if self.game.over or self._hover_vid is None:
             return False
         if self.ai_thinking:
@@ -265,7 +258,7 @@ class Renderer:
     # ------------------------------------------------------------------
 
     def _draw_last_move_vertex(self):
-        """在上一手选择的顶点画醒目标记（与相邻格子的 last_placed 高亮配合）。"""
+        """Draw a ring at the last played vertex (with last_placed cell tint)."""
         if self.game.over:
             return
         vid = self.game.last_move_vertex
@@ -288,7 +281,7 @@ class Renderer:
     # ------------------------------------------------------------------
 
     def _draw_vertices(self):
-        """仅高亮鼠标悬停的落子点；非星位交叉点不画圆点。"""
+        """Highlight vertex under cursor for a legal placement."""
         if not self._show_hover_preview():
             return
         board = self.game.board
@@ -334,7 +327,7 @@ class Renderer:
             t = self._font_med.render(player_label, True, C_TEXT)
             self.screen.blit(t, (x + 24, y))
             y += 40
-            if self.ai_thinking and self.vs_ai:
+            if self.ai_thinking:
                 t2 = self._font_small.render("AI thinking…", True, C_TEXT_DIM)
                 self.screen.blit(t2, (x, y))
                 y += 22
@@ -387,10 +380,16 @@ class Renderer:
         y += btn_h + 12
 
         self._btn_pass = pygame.Rect(x, y, btn_w, btn_h)
-        btn_color = C_BTN_HOV if self._btn_pass.collidepoint(mouse_pos) else C_BTN_BG
+        pass_off = self._pass_disabled()
+        if pass_off:
+            btn_color = (75, 50, 20)
+            lbl_col = C_TEXT_DIM
+        else:
+            btn_color = C_BTN_HOV if self._btn_pass.collidepoint(mouse_pos) else C_BTN_BG
+            lbl_col = C_TEXT
         pygame.draw.rect(self.screen, btn_color, self._btn_pass, border_radius=6)
         pygame.draw.rect(self.screen, C_BTN_BORDER, self._btn_pass, 1, border_radius=6)
-        t = self._font_med.render("Pass", True, C_TEXT)
+        t = self._font_med.render("Pass", True, lbl_col)
         self.screen.blit(t, t.get_rect(center=self._btn_pass.center))
         y += btn_h + 12
 
@@ -415,12 +414,59 @@ class Renderer:
         self.screen.blit(t, t.get_rect(center=self._btn_new.center))
 
     # ------------------------------------------------------------------
+    # New game confirmation
+    # ------------------------------------------------------------------
+
+    def _draw_confirm_new_game_dialog(self):
+        W, H = self.screen.get_size()
+        overlay = pygame.Surface((W, H), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 160))
+        self.screen.blit(overlay, (0, 0))
+
+        box_w, box_h = 400, 228
+        box = pygame.Rect(W // 2 - box_w // 2, H // 2 - box_h // 2, box_w, box_h)
+        self._dlg_confirm_box = box
+        pygame.draw.rect(self.screen, (80, 50, 20), box, border_radius=12)
+        pygame.draw.rect(self.screen, C_BTN_BORDER, box, 2, border_radius=12)
+
+        cx = W // 2
+        y = box.top + 28
+        for line in ("Start a new game?", "The current game will be lost."):
+            t = self._font_med.render(line, True, C_TEXT)
+            self.screen.blit(t, t.get_rect(centerx=cx, top=y))
+            y += 28
+        t = self._font_small.render("Enter confirm · Esc cancel", True, C_TEXT_DIM)
+        self.screen.blit(t, t.get_rect(centerx=cx, top=y))
+        y += 22
+
+        btn_w, btn_h = 140, 40
+        gap = 24
+        total_w = btn_w * 2 + gap
+        x0 = cx - total_w // 2
+        y_btn = box.bottom - btn_h - 24
+
+        self._dlg_confirm_no = pygame.Rect(x0, y_btn, btn_w, btn_h)
+        self._dlg_confirm_yes = pygame.Rect(x0 + btn_w + gap, y_btn, btn_w, btn_h)
+        mouse_pos = pygame.mouse.get_pos()
+
+        for rect, label, is_primary in (
+            (self._dlg_confirm_no, "Cancel", False),
+            (self._dlg_confirm_yes, "OK", True),
+        ):
+            hov = rect.collidepoint(mouse_pos)
+            bg = C_BTN_HOV if hov else (C_BTN_BG if is_primary else (90, 60, 25))
+            pygame.draw.rect(self.screen, bg, rect, border_radius=8)
+            pygame.draw.rect(self.screen, C_BTN_BORDER, rect, 1, border_radius=8)
+            t = self._font_med.render(label, True, C_TEXT)
+            self.screen.blit(t, t.get_rect(center=rect.center))
+
+    # ------------------------------------------------------------------
     # Game over overlay
     # ------------------------------------------------------------------
 
     def _draw_game_over(self):
         W, H = self.screen.get_size()
-        # 仅压暗棋盘区，右侧菜单保持原样
+        # dim board only; keep right panel readable
         overlay = pygame.Surface((self.board_area_w, H), pygame.SRCALPHA)
         overlay.fill((0, 0, 0, 150))
         self.screen.blit(overlay, (0, 0))
@@ -458,14 +504,28 @@ class Renderer:
     # Input handling
     # ------------------------------------------------------------------
 
+    def _pass_disabled(self) -> bool:
+        """vs-AI: Pass disabled on White's turn or while AI is thinking."""
+        if not self.vs_ai:
+            return False
+        return self.game.current_player == WHITE or self.ai_thinking
+
     def handle_mouse_motion(self, pos: tuple[int, int]):
         self._hover_vid = self._find_nearest_vertex(pos)
 
     def handle_click(self, pos: tuple[int, int]) -> Optional[str]:
+        if self.confirm_new_game:
+            if self._dlg_confirm_yes.collidepoint(pos):
+                return "new_game_confirm"
+            if self._dlg_confirm_no.collidepoint(pos):
+                return "new_game_cancel"
+            if not self._dlg_confirm_box.collidepoint(pos):
+                return "new_game_cancel"
+            return None
         if self._btn_ai.collidepoint(pos):
             return "toggle_ai"
         if self._btn_pass.collidepoint(pos):
-            if self.vs_ai and self.game.current_player == WHITE:
+            if self._pass_disabled():
                 return None
             return "pass"
         if self._btn_undo.collidepoint(pos):
@@ -473,7 +533,7 @@ class Renderer:
                 return "undo"
             return None
         if self._btn_new.collidepoint(pos):
-            return "new_game"
+            return "new_game_prompt"
         if self.game.over:
             return None
         if self.ai_thinking:
@@ -503,7 +563,7 @@ class Renderer:
         return best_vid
 
     def sync_cursor(self, pos: tuple[int, int]) -> None:
-        """AI 思考时，鼠标在棋盘区域显示系统「禁止」光标。"""
+        """Show system 'no' cursor over the board while AI is thinking."""
         mx, _ = pos
         over_board = mx < self.board_area_w
         if (

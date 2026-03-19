@@ -1,7 +1,6 @@
 """
-落子 / 吃子音效：从项目根目录下 sound/ 加载，文件不存在则静默跳过。
-
-支持的文件名（按顺序尝试）见下方常量。
+Place / capture sounds loaded from project sound/ directory; missing files are skipped.
+See PLACE_CANDIDATES / CAPTURE_CANDIDATES for filenames.
 """
 
 from __future__ import annotations
@@ -12,10 +11,10 @@ from typing import Optional
 
 import pygame
 
-# 相对本文件：hexagon_go/sound/
+# hexagon_go/sound/
 SOUND_DIR = Path(__file__).resolve().parent.parent / "sound"
 
-# 与仓库 sound/ 中实际文件对齐：place.mp3、eat.mp3；其余为常见备选名
+# Default repo files: place.mp3, eat.mp3; other common names as fallbacks
 PLACE_CANDIDATES = (
     "place.mp3",
     "place.wav",
@@ -59,7 +58,7 @@ def load_first_existing(candidates: tuple[str, ...]) -> Optional[pygame.mixer.So
 
 
 def load_game_sounds() -> GameSounds:
-    """需在 pygame.init() 之后调用；会 pygame.mixer.init()。"""
+    """Call after pygame.init(); initializes pygame.mixer."""
     try:
         pygame.mixer.init()
     except pygame.error:
@@ -71,7 +70,7 @@ def load_game_sounds() -> GameSounds:
 
 
 def play_move_feedback(sounds: GameSounds, captured_opponent: int) -> None:
-    """落子音效；若有提对方子则再播吃子音。"""
+    """Play place sound; if opponent stones were captured, play capture sound too."""
     if sounds.place is not None:
         sounds.place.play()
     if captured_opponent > 0 and sounds.capture is not None:

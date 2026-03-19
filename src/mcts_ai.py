@@ -1,7 +1,7 @@
 """
-纯 MCTS（蒙特卡洛树搜索）AI，无神经网络。
+Pure MCTS (no neural net).
 
-动作：顶点 id 或 PASS（-1）。效用从「模拟起点」方视角 ±1 / 0，回传时沿路径交替取反。
+Actions: vertex id or PASS (-1). Value ±1 / 0 from the sim root player's view; negate along the path.
 """
 
 from __future__ import annotations
@@ -16,27 +16,27 @@ from .game import Game, GameOver
 from .rules import IllegalMoveError, apply_move, apply_move_no_ko, score
 
 
-# 与顶点 id 不冲突（顶点为非负 int）
+# distinct from non-negative vertex ids
 PASS_ACTION = -1
 
-# 树搜索：全盘枚举合法点在大棋盘极慢（如 n=14 可达 600+ 点），抽样扩展仍含 Ko
-_TREE_SAMPLE_LEGALS = 80  # 每节点最多保留这么多「非 pass」候选；必含 PASS
+# Tree: full legal enumeration is slow on large boards (~600+ moves); sample with Ko
+_TREE_SAMPLE_LEGALS = 80  # max non-pass moves per node; PASS always included
 
-# rollout：步数上限 + 未终局用 score；每步严格限制试子次数（apply 会整盘拷贝）
+# Rollout: ply cap + score if unfinished; cap trials per step (apply copies the board)
 _MAX_ROLLOUT_PLIES = 16
-_ROLLOUT_TRY_VERTICES = 12  # 每步最多收集这么多合法落点
-_ROLLOUT_SCAN_VERTICES = 24  # 每步最多试这么多候选顶点（含非法）
+_ROLLOUT_TRY_VERTICES = 12
+_ROLLOUT_SCAN_VERTICES = 24
 
 
 def legal_actions(game: Game) -> list[int]:
-    """含 Ko 的完整合法着法（小棋盘/调试）；大棋盘请用 legal_actions_tree。"""
+    """Full legal moves with Ko (small boards / debug); large boards use legal_actions_tree."""
     if game.over:
         return []
     return game.legal_vertices() + [PASS_ACTION]
 
 
 def legal_actions_tree(game: Game, rng: random.Random) -> list[int]:
-    """MCTS 树节点：带 Ko，抽样至多 _TREE_SAMPLE_LEGALS 个落点 + PASS。"""
+    """MCTS tree edges: Ko-respecting sample of up to _TREE_SAMPLE_LEGALS plays + PASS."""
     if game.over:
         return []
     board = game.board
@@ -66,7 +66,7 @@ def step_game(game: Game, action: int) -> None:
 
 
 def _legal_actions_rollout(game: Game, rng: random.Random) -> list[int]:
-    """随机模拟：抽样若干可下点 + Pass，避免全盘枚举。"""
+    """Rollout: sample plays + PASS without full enumeration."""
     if game.over:
         return []
     board = game.board
@@ -86,7 +86,7 @@ def _legal_actions_rollout(game: Game, rng: random.Random) -> list[int]:
 
 
 def _step_rollout(game: Game, action: int) -> None:
-    """随机模拟：不更新 history，不做 Ko。"""
+    """Rollout step: no history growth, no Ko."""
     if action == PASS_ACTION:
         game.pass_turn()
     else:
@@ -96,7 +96,7 @@ def _step_rollout(game: Game, action: int) -> None:
 
 
 def _heuristic_outcome(g: Game, starter: str) -> float:
-    """未终局时用 score 粗估形势，返回对 starter 的效用（约 ±1）。"""
+    """If rollout stops early, use area score as rough utility for starter (~±1)."""
     s = score(g.board)
     opp = opponent(starter)
     if s[starter] > s[opp]:
@@ -107,7 +107,7 @@ def _heuristic_outcome(g: Game, starter: str) -> float:
 
 
 def _rollout_from_state(state: Game, rng: random.Random) -> float:
-    """从 state 开始随机模拟，返回对 state.current_player（行棋方）的效用：胜 1、负 -1、平 0。"""
+    """Random rollout from state; value for state.current_player: win 1, loss -1, draw 0."""
     starter = state.current_player
     g = state.copy_state()
     if g.over:
@@ -153,8 +153,8 @@ def choose_move_mcts(
     rng: Optional[random.Random] = None,
 ) -> int:
     """
-    在「当前局面、当前行棋方」下用 MCTS 选一手（顶点 id 或 PASS_ACTION）。
-    大棋盘上对每个节点抽样部分合法着法以控制耗时；rollout 仍用快速近似规则。
+    MCTS for the side to move (vertex id or PASS_ACTION).
+    Large boards: sampled legals per node; rollout uses a fast approximate rule set.
     """
     if rng is None:
         rng = random.Random()
@@ -174,7 +174,7 @@ def choose_move_mcts(
         state = root_snapshot.copy_state()
         path: list[MCTSNode] = [root]
 
-        # 选择与扩展
+        # select / expand
         while not state.over:
             if node.untried:
                 a = node.untried.pop(rng.randrange(len(node.untried)))
@@ -183,7 +183,7 @@ def choose_move_mcts(
                 step_game(state, a)
                 path.append(child)
                 node = child
-                # 新节点必须带上「当前局面」的待尝试着法，否则后续只能停在叶子无法继续展开
+                # child must get untried moves for this position or search stalls
                 if not state.over:
                     ua = legal_actions_tree(state, rng)
                     if ua:
@@ -197,10 +197,10 @@ def choose_move_mcts(
             else:
                 break
 
-        # 模拟
+        # simulate
         z = _rollout_from_state(state, rng)
 
-        # 回传（路径上交替取反）
+        # backprop (negate per ply)
         v = z
         for n in reversed(path):
             n.visits += 1

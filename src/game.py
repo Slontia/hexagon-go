@@ -1,12 +1,5 @@
 """
-游戏状态机模块
-
-管理：
-  - 当前棋盘状态
-  - 当前玩家（轮次）
-  - 历史盘面（用于 Ko 检测）
-  - 连续 pass 计数（双方均 pass 则终局）
-  - 游戏阶段（进行中 / 结束）
+Game state machine: board, side to move, Ko history hashes, pass count, phase.
 """
 
 from __future__ import annotations
@@ -27,20 +20,19 @@ class Game:
 
     board: Board = field(default_factory=lambda: None)  # type: ignore
     current_player: str = BLACK
-    history: list[int] = field(default_factory=list)   # 历史盘面 hash
+    history: list[int] = field(default_factory=list)  # board hashes for Ko
     consecutive_passes: int = 0
     over: bool = False
     winner: Optional[str] = None
     scores: Optional[dict[str, int]] = None
-    # 上一手落子的格子（用于高亮）
+    # cells filled on last play (highlight)
     last_placed: list[tuple[int,int]] = field(default_factory=list)
-    # 上一手点击的顶点 id（醒目标记落子位置）
+    # last played vertex id (ring marker)
     last_move_vertex: Optional[int] = None
 
     def __post_init__(self):
         if self.board is None:
             self.board = Board(size=self.size)
-        # 记录初始盘面
         self.history.append(self.board.state_hash())
 
     def _count_color(self, board: Board, color: str) -> int:
@@ -48,10 +40,9 @@ class Game:
 
     def play(self, vertex_id: int) -> tuple[list[tuple[int, int]], int]:
         """
-        当前玩家在 vertex_id 落子。
-        返回 (本次落下的格子列表, 提掉的对方棋子数)。
-        若非法则抛出 IllegalMoveError。
-        若游戏已结束则抛出 GameOver。
+        Play at vertex_id for the side to move.
+        Returns (cells filled, opponent stones captured).
+        Raises IllegalMoveError / GameOver when illegal or already over.
         """
         if self.over:
             raise GameOver("Game is already over")
@@ -77,7 +68,7 @@ class Game:
         return placed, captured_opp
 
     def pass_turn(self):
-        """当前玩家 pass。连续两次 pass 则终局。"""
+        """Pass; two consecutive passes end the game."""
         if self.over:
             raise GameOver("Game is already over")
         self.consecutive_passes += 1
@@ -98,17 +89,17 @@ class Game:
         elif w > b:
             self.winner = WHITE
         else:
-            self.winner = None  # 平局
+            self.winner = None  # draw
 
     def legal_vertices(self) -> list[int]:
-        """返回当前玩家的所有合法顶点。"""
+        """All legal vertex ids for the side to move."""
         return get_legal_vertices(self.board, self.current_player, self.history)
 
     def has_legal_move(self) -> bool:
         return len(self.legal_vertices()) > 0
 
     def copy_state(self) -> "Game":
-        """深拷贝局面，供 MCTS 等模拟使用（不会再次执行 __post_init__ 写入 history）。"""
+        """Deep copy for MCTS (does not run __post_init__ / duplicate initial history)."""
         g = Game.__new__(Game)
         g.size = self.size
         g.board = self.board.copy()
@@ -123,7 +114,7 @@ class Game:
         return g
 
     def restore_snapshot(self, src: "Game") -> None:
-        """用 src 的局面覆盖当前实例（保持对象 id，供 UI 引用同一 Game）。"""
+        """Overwrite this instance from src (same object id for UI references)."""
         self.size = src.size
         self.board = src.board.copy()
         self.current_player = src.current_player

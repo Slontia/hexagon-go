@@ -1,6 +1,4 @@
-"""
-六边形围棋变种 - 单机版入口
-"""
+"""Hexagonal Go variant — desktop entry point."""
 
 import queue
 import sys
@@ -27,7 +25,7 @@ def new_game() -> tuple[Game, Renderer, pygame.Surface]:
 
 
 class AiWorker:
-    """后台线程跑 MCTS，避免主循环卡死；用 job_nonce 丢弃新开局后的过期结果。"""
+    """Run MCTS on a worker thread; job_nonce drops stale results after new game / AI off."""
 
     def __init__(self) -> None:
         self._q: queue.Queue = queue.Queue(maxsize=1)
@@ -59,15 +57,15 @@ class AiWorker:
 
 def main():
     pygame.init()
-    pygame.display.set_caption("六边形围棋变种")
+    pygame.display.set_caption("Hex Go")
     screen = pygame.display.set_mode((WINDOW_W, WINDOW_H))
     clock = pygame.time.Clock()
     sounds: GameSounds = load_game_sounds()
 
     game, renderer = new_game()
-    # 悔棋：每步前的局面快照（含 pass / 双方落子）
+    # undo: snapshot before each move (play / pass, both colors)
     undo_stack: list[Game] = []
-    # 错误提示信息（短暂显示）
+    # transient error line in panel
     error_msg: str = ""
     error_timer: int = 0
     game_nonce: int = 0
@@ -79,7 +77,7 @@ def main():
         if error_timer > 0:
             error_timer -= dt
 
-        # 先处理已算完的 AI 着法（再处理输入，避免同一帧竞态）
+        # apply finished AI moves before input (same-frame ordering)
         while True:
             got = ai_worker.poll()
             if got is None:
@@ -102,7 +100,7 @@ def main():
                     if undo_stack:
                         undo_stack.pop()
                     pass
-            # kind == "err": 静默忽略
+            # kind == "err": ignore
 
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
@@ -124,15 +122,20 @@ def main():
                 elif result == "toggle_ai":
                     renderer.vs_ai = not renderer.vs_ai
                     if not renderer.vs_ai:
-                        game_nonce += 1  # 取消尚未返回的 AI 着法
-                elif result == "new_game":
+                        game_nonce += 1  # drop in-flight AI result
+                elif result == "new_game_prompt":
+                    renderer.confirm_new_game = True
+                elif result == "new_game_confirm":
+                    renderer.confirm_new_game = False
                     game_nonce += 1
                     game, renderer = new_game()
                     undo_stack.clear()
                     error_msg = ""
                     error_timer = 0
+                elif result == "new_game_cancel":
+                    renderer.confirm_new_game = False
                 elif result == "undo":
-                    if undo_stack and not ai_worker.busy():
+                    if undo_stack and (not ai_worker.busy() or not renderer.vs_ai):
                         game_nonce += 1
                         prev = undo_stack.pop()
                         game.restore_snapshot(prev)
@@ -150,12 +153,14 @@ def main():
                         if undo_stack:
                             undo_stack.pop()
                         error_msg = str(e)
-                        error_timer = 2500  # 显示 2.5 秒
+                        error_timer = 2500  # ~2.5s
 
             elif event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_p:
-                    # P 键 pass（人机模式下不可替白方 pass）
-                    if renderer.vs_ai and game.current_player == WHITE:
+                    # P = pass; vs-AI: not on White's turn / while AI busy
+                    if renderer.vs_ai and (
+                        game.current_player == WHITE or ai_worker.busy()
+                    ):
                         pass
                     else:
                         try:
@@ -166,26 +171,37 @@ def main():
                                 undo_stack.pop()
                             pass
                 elif event.key == pygame.K_n:
-                    # N 键新游戏
-                    game_nonce += 1
-                    game, renderer = new_game()
-                    undo_stack.clear()
-                    error_msg = ""
-                    error_timer = 0
-        # 人机：白方 MCTS 在后台跑，主循环继续刷新画面
+                    if not renderer.confirm_new_game:
+                        renderer.confirm_new_game = True
+                elif event.key == pygame.K_ESCAPE:
+                    if renderer.confirm_new_game:
+                        renderer.confirm_new_game = False
+                elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
+                    if renderer.confirm_new_game:
+                        renderer.confirm_new_game = False
+                        game_nonce += 1
+                        game, renderer = new_game()
+                        undo_stack.clear()
+                        error_msg = ""
+                        error_timer = 0
+        # vs-AI: start MCTS for White when idle
         if (
             renderer.vs_ai
             and not game.over
+            and not renderer.confirm_new_game
             and game.current_player == WHITE
             and not ai_worker.busy()
         ):
             ai_worker.start(game.copy_state(), game_nonce)
-        renderer.ai_thinking = ai_worker.busy()
-        renderer.undo_enabled = bool(undo_stack) and not ai_worker.busy()
+        # not "thinking" when vs-AI off (thread may still finish in background)
+        renderer.ai_thinking = ai_worker.busy() and renderer.vs_ai
+        renderer.undo_enabled = bool(undo_stack) and (
+            not ai_worker.busy() or not renderer.vs_ai
+        )
         renderer.sync_cursor(pygame.mouse.get_pos())
         renderer.draw()
 
-        # 显示错误提示
+        # transient illegal-move hint
         if error_msg and error_timer > 0:
             font = pygame.font.SysFont("Arial", 18)
             alpha = min(255, error_timer // 5)

@@ -1,15 +1,11 @@
 """
-棋盘数据结构模块
+Hex board of side n: n unit triangle edges per outer edge, 6*n^2 triangular cells (up/down).
 
-边长为 n 的正六边形棋盘：每条边由 n 个小正三角形边组成，
-共 6*n^2 个小三角形（▽/▲ 相间）。
+Vertex grid (gx, gy) integers at 2x horizontal scale; after shift gx in [0,4n], gy in [0,2n].
+Pixels: px = origin_x + gx*unit_w/2, py = origin_y + gy*unit_h.
+Metric: Px = gx/2, Py = gy*sqrt(3)/2.
 
-顶点坐标 (gx, gy) 为整数（2x 水平缩放），经平移后 gx∈[0,4n], gy∈[0,2n]。
-像素：px = origin_x + gx * unit_w/2, py = origin_y + gy * unit_h。
-平面度量：Px = gx/2, Py = gy*sqrt(3)/2（与像素同胚）。
-
-外轮廓为严格 6 条直线边，六个角点（平移后）：
-  (n,0), (3n,0), (4n,n), (3n,2n), (n,2n), (0,n)
+Outline corners (after shift): (n,0), (3n,0), (4n,n), (3n,2n), (n,2n), (0,n).
 """
 
 from __future__ import annotations
@@ -29,7 +25,7 @@ def opponent(color: str) -> str:
 
 
 def _in_unit_hex(px: float, py: float, n: int) -> bool:
-    """点 (Px,Py) 是否在边长为 n 的平顶正六边形内（顶边水平，左下角在原点）。"""
+    """True if (Px,Py) lies inside flat-top hex of side n (origin bottom-left)."""
     vs = [
         (0.0, 0.0),
         (float(n), 0.0),
@@ -64,8 +60,7 @@ def _centroid_up(gx: int, gy: int) -> tuple[float, float]:
 @dataclass
 class Board:
     """
-    正六边形棋盘（平顶），边长 n：每条外边含 n 个单位三角边。
-    格子键 ('d',gx,gy) 尖朝下，('u',gx,gy) 尖朝上。
+    Flat-top hex board, side n. Cell keys: ('d',gx,gy) point-down, ('u',gx,gy) point-up.
     """
     size: int = 5
     cells: dict[CellKey, Optional[str]] = field(default_factory=dict)
@@ -166,7 +161,7 @@ class Board:
         vadj: dict[tuple[int, int], set[tuple[int, int]]],
         max_len: int = 48,
     ) -> list[tuple[int, int]]:
-        """从天元经 first 沿三角网格直线走到尽头。"""
+        """Walk straight from center through first along the tri grid to the end."""
         path = [center, first]
         prev, curr = center, first
         for _ in range(max_len):
@@ -189,7 +184,7 @@ class Board:
         return path
 
     def _vertex_on_main_axis(self, v: tuple[int, int], center: tuple[int, int], vadj) -> bool:
-        """是否在过天元的六条角向主轴（指向大六边形角）上。"""
+        """True if v lies on a corner ray from tengen toward a hex corner."""
         for ni in vadj[center]:
             if v in self._walk_straight_ray(center, ni, vadj):
                 return True
@@ -197,9 +192,9 @@ class Board:
 
     def _compute_star_vertices(self) -> tuple[set[int], Optional[int]]:
         """
-        天元 + 内圈 6 颗（角向主轴距中心第 5 格）+ 外圈 12 颗：
-        角向第 10 格 6 颗、边中向第 10 格 6 颗（外圈两星之间还有一星）。
-        边长 14 时共 19 颗星。
+        Star points: tengen, inner ring (distance 5 on corner rays), outer ring
+        (distance 10 on corner rays + off-axis distance-10 points for bisector stars).
+        Size 14 yields 19 hoshi.
         """
         n = self.size
         center_k = (2 * n, n)
@@ -262,7 +257,7 @@ class Board:
         return star_ids, tid
 
     def boundary_polygon_keys(self) -> list[tuple[int, int]]:
-        """外轮廓六个角点（顺序：顶左→顶右→右→底右→底左→左），恰好六条直边。"""
+        """Six outline corners in order: top-left, top-right, right, bottom-right, bottom-left, left."""
         n = self.size
         return [
             (n, 0),
