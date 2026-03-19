@@ -1,0 +1,12 @@
+[project]
+name = "hexagon-go"
+version = "0.1.0"
+description = "A Go variant played on a hexagonal board with triangular cells"
+requires-python = ">=3.11"
+dependencies = [
+    "pygame>=2.5.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

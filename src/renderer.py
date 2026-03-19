@@ -1,0 +1,430 @@
+"""
+Pygame rendering module
+
+坐标转换：
+  顶点整数坐标 (gx, gy)（2x 缩放）→ 像素坐标
+  px = origin_x + gx * unit_w / 2
+  py = origin_y + gy * unit_h
+  其中 unit_h = unit_w * sqrt(3) / 2（等边三角形高度）
+
+棋盘范围（2x 缩放，平顶正六边形外接矩形）：
+  gx: 0 .. 4*size
+  gy: 0 .. 2*size
+"""
+
+from __future__ import annotations
+import math
+import pygame
+from typing import Optional
+
+from .board import Board, BLACK, WHITE
+from .game import Game
+
+# -----------------------------------------------------------------------
+# Color constants
+# -----------------------------------------------------------------------
+C_BG         = (95,  58,  22)
+C_BOARD_BG   = (185, 130,  60)
+C_LINE       = (90,  52,  18)
+C_BOUNDARY   = (55,  28,   8)
+C_BLACK_P    = (20,  20,  20)
+C_WHITE_P    = (240, 240, 230)
+C_BLACK_OUT  = (60,  60,  60)
+C_WHITE_OUT  = (150, 140, 130)
+C_HOVER_FILL = (220, 200,  80, 130)
+C_LAST_FILL  = (255, 180,  40, 90)
+C_VERTEX_DOT = (90,  52,  18)
+C_VERTEX_HOV = (255, 220,  60)
+C_STAR_DOT   = (50,  25,   5)
+C_TEXT       = (230, 215, 185)
+C_TEXT_DIM   = (160, 130,  80)
+C_BTN_BG     = (120,  80,  30)
+C_BTN_HOV    = (155, 110,  50)
+C_BTN_BORDER = (160, 115,  55)
+C_BLACK_IND  = (20,  20,  20)
+C_WHITE_IND  = (240, 240, 230)
+C_PANEL_BG   = (70,  42,  14)
+
+
+class Renderer:
+    def __init__(self, screen: pygame.Surface, game: Game):
+        self.screen = screen
+        self.game = game
+
+        W, H = screen.get_size()
+        self.panel_w = 220
+        self.board_area_w = W - self.panel_w
+        self.board_area_h = H
+
+        self._compute_layout()
+        self._font_large = pygame.font.SysFont("Arial", 28, bold=True)
+        self._font_med   = pygame.font.SysFont("Arial", 20)
+        self._font_small = pygame.font.SysFont("Arial", 16)
+
+        self._hover_vid: Optional[int] = None
+        self._precompute_pixel()
+
+        self._btn_pass = pygame.Rect(0, 0, 0, 0)
+        self._btn_new  = pygame.Rect(0, 0, 0, 0)
+
+    # ------------------------------------------------------------------
+    # Layout
+    # ------------------------------------------------------------------
+
+    def _compute_layout(self):
+        board = self.game.board
+        s = board.size
+
+        # 顶点坐标范围（2x 缩放）：
+        #   gx: 0 .. 4s-2（最宽处，gy=s 行）
+        #   gy: 0 .. 2s
+        # 像素坐标：
+        #   px = origin_x + gx * unit_w / 2
+        #   py = origin_y + gy * unit_h
+        #   unit_h = unit_w * sqrt(3) / 2
+        #
+        # 棋盘像素宽度 = (4s-2) * unit_w / 2 = (2s-1) * unit_w
+        # 棋盘像素高度 = 2s * unit_h = 2s * unit_w * sqrt(3)/2 = s * sqrt(3) * unit_w
+
+        margin = 40
+        avail_w = self.board_area_w - 2 * margin
+        avail_h = self.board_area_h - 2 * margin
+
+        # 平顶正六边形外接矩形：gx 0..4s, gy 0..2s
+        # 宽 = 4s * unit_w/2 = 2s * unit_w，高 = 2s * unit_h
+        unit_w_by_w = avail_w / (2 * s)
+        unit_w_by_h = avail_h / (s * math.sqrt(3))
+        unit_w = min(unit_w_by_w, unit_w_by_h)
+
+        self.unit_w = unit_w
+        self.unit_h = unit_w * math.sqrt(3) / 2
+
+        board_px_w = 2 * s * unit_w
+        board_px_h = 2 * s * self.unit_h
+
+        self.origin_x = (self.board_area_w - board_px_w) / 2
+        self.origin_y = (self.board_area_h - board_px_h) / 2
+
+    def _grid_to_px(self, gx: int, gy: int) -> tuple[float, float]:
+        """
+        将整数网格坐标（2x 缩放）转换为像素坐标。
+        px = origin_x + gx * unit_w / 2
+        py = origin_y + gy * unit_h
+        """
+        px = self.origin_x + gx * self.unit_w / 2
+        py = self.origin_y + gy * self.unit_h
+        return px, py
+
+    def _precompute_pixel(self):
+        board = self.game.board
+        self._cell_poly: dict[tuple[int,int], list[tuple[float,float]]] = {}
+        self._vertex_px: dict[int, tuple[float,float]] = {}
+
+        # Cell polygons
+        for cell in board.all_cells():
+            corners_key = board._cell_corners_key(cell)
+            poly = [self._grid_to_px(gx, gy) for gx, gy in corners_key]
+            self._cell_poly[cell] = poly
+
+        # Vertex positions
+        for vid in board.vertices():
+            gx, gy = board.vertex_pixel_key(vid)
+            self._vertex_px[vid] = self._grid_to_px(gx, gy)
+
+        # Ordered boundary polygon (pixel coords)
+        self._boundary_poly_px: list[tuple[float, float]] = [
+            self._grid_to_px(gx, gy)
+            for gx, gy in board.boundary_polygon_keys()
+        ]
+        self._hex_poly_int = [(int(round(x)), int(round(y)))
+                              for x, y in self._boundary_poly_px]
+
+        # Exterior overlay
+        W, H = self.screen.get_size()
+        self._hex_exterior = pygame.Surface((W, H))
+        self._hex_exterior.fill(C_BG)
+        _KEY = ((C_BG[0] + 1) % 256, C_BG[1], C_BG[2])
+        pygame.draw.polygon(self._hex_exterior, _KEY, self._hex_poly_int)
+        self._hex_exterior.set_colorkey(_KEY)
+
+    # ------------------------------------------------------------------
+    # Main draw
+    # ------------------------------------------------------------------
+
+    def draw(self):
+        self.screen.fill(C_BG)
+
+        # 1. Fill the hexagonal region
+        pygame.draw.polygon(self.screen, C_BOARD_BG, self._hex_poly_int)
+
+        # 2. Draw grid lines
+        self._draw_board_cells(self.screen)
+
+        # 3. Clip exterior
+        self.screen.blit(self._hex_exterior, (0, 0))
+
+        # 4. Board outline
+        self._draw_board_outline()
+
+        # 5. Stars, pieces, hover
+        self._draw_stars(self.screen)
+        self._draw_pieces(self.screen)
+        self._draw_hover(self.screen)
+
+        # 6. Clip again
+        self.screen.blit(self._hex_exterior, (0, 0))
+
+        # 7. Re-draw outline
+        self._draw_board_outline()
+
+        # 8. Vertex dots and UI
+        self._draw_vertices()
+        self._draw_panel()
+        if self.game.over:
+            self._draw_game_over()
+        pygame.display.flip()
+
+    # ------------------------------------------------------------------
+    # Board
+    # ------------------------------------------------------------------
+
+    def _draw_board_cells(self, surf: pygame.Surface):
+        board = self.game.board
+        for cell in board.all_cells():
+            poly = self._cell_poly[cell]
+            pygame.draw.polygon(surf, C_LINE, poly, 1)
+
+    def _draw_board_outline(self):
+        if len(self._boundary_poly_px) >= 3:
+            pygame.draw.polygon(self.screen, C_BOUNDARY,
+                                self._boundary_poly_px, 3)
+
+    # ------------------------------------------------------------------
+    # Pieces
+    # ------------------------------------------------------------------
+
+    def _draw_pieces(self, surf: pygame.Surface):
+        board = self.game.board
+        last_set = set(self.game.last_placed)
+
+        for cell in board.all_cells():
+            color = board.get(cell)
+            if color is None:
+                continue
+            poly = self._cell_poly[cell]
+
+            fill    = C_BLACK_P if color == BLACK else C_WHITE_P
+            outline = C_BLACK_OUT if color == BLACK else C_WHITE_OUT
+
+            if cell in last_set:
+                hi = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
+                pygame.draw.polygon(hi, (*C_LAST_FILL[:3], 120), poly)
+                surf.blit(hi, (0, 0))
+
+            pygame.draw.polygon(surf, fill, poly)
+            pygame.draw.polygon(surf, outline, poly, 2)
+
+    # ------------------------------------------------------------------
+    # Hover preview
+    # ------------------------------------------------------------------
+
+    def _draw_hover(self, surf: pygame.Surface):
+        if self._hover_vid is None or self.game.over:
+            return
+        board = self.game.board
+        empty = board.empty_cells_of_vertex(self._hover_vid)
+        if not empty:
+            return
+
+        hi = pygame.Surface(surf.get_size(), pygame.SRCALPHA)
+        for cell in empty:
+            pygame.draw.polygon(hi, (*C_HOVER_FILL[:3], 140), self._cell_poly[cell])
+        surf.blit(hi, (0, 0))
+
+    # ------------------------------------------------------------------
+    # Star points
+    # ------------------------------------------------------------------
+
+    def _draw_stars(self, surf: pygame.Surface):
+        board = self.game.board
+        star_ids = board.star_vertex_ids()
+        r = max(3, int(self.unit_w * 0.22))
+        for vid in star_ids:
+            px, py = self._vertex_px[vid]
+            pygame.draw.circle(surf, C_STAR_DOT, (int(px), int(py)), r)
+
+    # ------------------------------------------------------------------
+    # Vertex dots
+    # ------------------------------------------------------------------
+
+    def _draw_vertices(self):
+        """仅高亮鼠标悬停的落子点；非星位交叉点不画圆点。"""
+        if self.game.over:
+            return
+        board = self.game.board
+        if self._hover_vid is None:
+            return
+        vid = self._hover_vid
+        if not board.empty_cells_of_vertex(vid):
+            return
+        px, py = self._vertex_px[vid]
+        r_hover = max(5, int(self.unit_w * 0.50))
+        pygame.draw.circle(self.screen, C_VERTEX_HOV, (int(px), int(py)), r_hover)
+
+    # ------------------------------------------------------------------
+    # Right panel
+    # ------------------------------------------------------------------
+
+    def _draw_panel(self):
+        W, H = self.screen.get_size()
+        panel_x = self.board_area_w
+        pygame.draw.rect(self.screen, C_PANEL_BG,
+                         pygame.Rect(panel_x, 0, self.panel_w, H))
+        pygame.draw.line(self.screen, C_BOUNDARY, (panel_x, 0), (panel_x, H), 2)
+
+        x = panel_x + 15
+        y = 30
+
+        t = self._font_large.render("Hex Go", True, C_TEXT)
+        self.screen.blit(t, (x, y))
+        y += 45
+
+        pygame.draw.line(self.screen, C_LINE, (panel_x + 10, y), (W - 10, y), 1)
+        y += 15
+
+        if not self.game.over:
+            player_label = "Black to play" if self.game.current_player == BLACK else "White to play"
+            ind_color = C_BLACK_IND if self.game.current_player == BLACK else C_WHITE_IND
+            ind_rect = pygame.Rect(x, y + 3, 16, 16)
+            pygame.draw.rect(self.screen, ind_color, ind_rect, border_radius=3)
+            pygame.draw.rect(self.screen, C_LINE, ind_rect, 1, border_radius=3)
+            t = self._font_med.render(player_label, True, C_TEXT)
+            self.screen.blit(t, (x + 24, y))
+            y += 40
+        else:
+            y += 5
+
+        pygame.draw.line(self.screen, C_LINE, (panel_x + 10, y), (W - 10, y), 1)
+        y += 15
+
+        t = self._font_small.render(f"Board size: {self.game.size}", True, C_TEXT_DIM)
+        self.screen.blit(t, (x, y))
+        y += 25
+
+        t = self._font_small.render(f"Move: {len(self.game.history) - 1}", True, C_TEXT_DIM)
+        self.screen.blit(t, (x, y))
+        y += 35
+
+        pygame.draw.line(self.screen, C_LINE, (panel_x + 10, y), (W - 10, y), 1)
+        y += 12
+
+        rules = [
+            "Click a vertex to",
+            "place stones in all",
+            "empty adjacent cells.",
+            "",
+            "Two passes in a row",
+            "ends the game.",
+        ]
+        for line in rules:
+            t = self._font_small.render(line, True, C_TEXT_DIM)
+            self.screen.blit(t, (x, y))
+            y += 20
+
+        y += 10
+        pygame.draw.line(self.screen, C_LINE, (panel_x + 10, y), (W - 10, y), 1)
+        y += 15
+
+        btn_w = self.panel_w - 30
+        btn_h = 40
+        mouse_pos = pygame.mouse.get_pos()
+
+        self._btn_pass = pygame.Rect(x, y, btn_w, btn_h)
+        btn_color = C_BTN_HOV if self._btn_pass.collidepoint(mouse_pos) else C_BTN_BG
+        pygame.draw.rect(self.screen, btn_color, self._btn_pass, border_radius=6)
+        pygame.draw.rect(self.screen, C_BTN_BORDER, self._btn_pass, 1, border_radius=6)
+        t = self._font_med.render("Pass", True, C_TEXT)
+        self.screen.blit(t, t.get_rect(center=self._btn_pass.center))
+        y += btn_h + 12
+
+        self._btn_new = pygame.Rect(x, y, btn_w, btn_h)
+        btn_color = C_BTN_HOV if self._btn_new.collidepoint(mouse_pos) else C_BTN_BG
+        pygame.draw.rect(self.screen, btn_color, self._btn_new, border_radius=6)
+        pygame.draw.rect(self.screen, C_BTN_BORDER, self._btn_new, 1, border_radius=6)
+        t = self._font_med.render("New Game", True, C_TEXT)
+        self.screen.blit(t, t.get_rect(center=self._btn_new.center))
+
+    # ------------------------------------------------------------------
+    # Game over overlay
+    # ------------------------------------------------------------------
+
+    def _draw_game_over(self):
+        overlay = pygame.Surface(self.screen.get_size(), pygame.SRCALPHA)
+        overlay.fill((0, 0, 0, 150))
+        self.screen.blit(overlay, (0, 0))
+
+        W, H = self.screen.get_size()
+        cx = self.board_area_w // 2
+
+        scores = self.game.scores or {}
+        b = scores.get(BLACK, 0)
+        w = scores.get(WHITE, 0)
+        winner = self.game.winner
+
+        lines = ["Game Over"]
+        if winner == BLACK:
+            lines.append("Black wins!")
+        elif winner == WHITE:
+            lines.append("White wins!")
+        else:
+            lines.append("Draw!")
+        lines.append(f"Black: {b}    White: {w}")
+
+        total_h = len(lines) * 45 + 20
+        box_w, box_h = 340, total_h + 20
+        box = pygame.Rect(cx - box_w // 2, H // 2 - box_h // 2, box_w, box_h)
+        pygame.draw.rect(self.screen, (80, 50, 20), box, border_radius=12)
+        pygame.draw.rect(self.screen, C_BTN_BORDER, box, 2, border_radius=12)
+
+        y = box.top + 20
+        for i, line in enumerate(lines):
+            font = self._font_large if i < 2 else self._font_med
+            t = font.render(line, True, C_TEXT)
+            self.screen.blit(t, t.get_rect(centerx=cx, top=y))
+            y += 45
+
+    # ------------------------------------------------------------------
+    # Input handling
+    # ------------------------------------------------------------------
+
+    def handle_mouse_motion(self, pos: tuple[int, int]):
+        self._hover_vid = self._find_nearest_vertex(pos)
+
+    def handle_click(self, pos: tuple[int, int]) -> Optional[str]:
+        if self._btn_pass.collidepoint(pos):
+            return "pass"
+        if self._btn_new.collidepoint(pos):
+            return "new_game"
+        if self.game.over:
+            return None
+        vid = self._find_nearest_vertex(pos)
+        if vid is not None and self.game.board.empty_cells_of_vertex(vid):
+            return ("move", vid)
+        return None
+
+    def _find_nearest_vertex(self, pos: tuple[int, int]) -> Optional[int]:
+        mx, my = pos
+        if mx >= self.board_area_w:
+            return None
+
+        threshold = self.unit_w * 1.0
+        best_vid = None
+        best_dist = float("inf")
+
+        for vid, (px, py) in self._vertex_px.items():
+            dist = math.hypot(mx - px, my - py)
+            if dist < threshold and dist < best_dist:
+                best_dist = dist
+                best_vid = vid
+
+        return best_vid
