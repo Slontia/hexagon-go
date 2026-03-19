@@ -6,6 +6,7 @@ import queue
 import sys
 import threading
 import pygame
+from src.audio_assets import GameSounds, load_game_sounds, play_move_feedback
 from src.board import WHITE
 from src.game import Game, GameOver
 from src.mcts_ai import PASS_ACTION, choose_move_mcts
@@ -61,6 +62,7 @@ def main():
     pygame.display.set_caption("六边形围棋变种")
     screen = pygame.display.set_mode((WINDOW_W, WINDOW_H))
     clock = pygame.time.Clock()
+    sounds: GameSounds = load_game_sounds()
 
     game, renderer = new_game()
     # 错误提示信息（短暂显示）
@@ -91,7 +93,8 @@ def main():
                     if action == PASS_ACTION:
                         game.pass_turn()
                     else:
-                        game.play(action)
+                        _placed, cap = game.play(action)
+                        play_move_feedback(sounds, cap)
                 except (GameOver, IllegalMoveError, RuntimeError):
                     pass
             # kind == "err": 静默忽略
@@ -122,7 +125,8 @@ def main():
                 elif isinstance(result, tuple) and result[0] == "move":
                     vid = result[1]
                     try:
-                        game.play(vid)
+                        _placed, cap = game.play(vid)
+                        play_move_feedback(sounds, cap)
                         error_msg = ""
                         error_timer = 0
                     except IllegalMoveError as e:
@@ -155,6 +159,7 @@ def main():
         ):
             ai_worker.start(game.copy_state(), game_nonce)
         renderer.ai_thinking = ai_worker.busy()
+        renderer.sync_cursor(pygame.mouse.get_pos())
         renderer.draw()
 
         # 显示错误提示

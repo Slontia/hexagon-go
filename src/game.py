@@ -34,6 +34,8 @@ class Game:
     scores: Optional[dict[str, int]] = None
     # 上一手落子的格子（用于高亮）
     last_placed: list[tuple[int,int]] = field(default_factory=list)
+    # 上一手点击的顶点 id（醒目标记落子位置）
+    last_move_vertex: Optional[int] = None
 
     def __post_init__(self):
         if self.board is None:
@@ -41,28 +43,38 @@ class Game:
         # 记录初始盘面
         self.history.append(self.board.state_hash())
 
-    def play(self, vertex_id: int) -> list[tuple[int,int]]:
+    def _count_color(self, board: Board, color: str) -> int:
+        return sum(1 for c in board.all_cells() if board.get(c) == color)
+
+    def play(self, vertex_id: int) -> tuple[list[tuple[int, int]], int]:
         """
         当前玩家在 vertex_id 落子。
-        返回本次落下的格子列表。
+        返回 (本次落下的格子列表, 提掉的对方棋子数)。
         若非法则抛出 IllegalMoveError。
         若游戏已结束则抛出 GameOver。
         """
         if self.over:
             raise GameOver("Game is already over")
 
+        opp = opponent(self.current_player)
+        opp_before = self._count_color(self.board, opp)
+
         new_board = apply_move(
             self.board, vertex_id, self.current_player, set(self.history)
         )
+
+        opp_after = self._count_color(new_board, opp)
+        captured_opp = opp_before - opp_after
 
         placed = self.board.empty_cells_of_vertex(vertex_id)
         self.board = new_board
         self.history.append(new_board.state_hash())
         self.consecutive_passes = 0
         self.last_placed = placed
+        self.last_move_vertex = vertex_id
 
         self.current_player = opponent(self.current_player)
-        return placed
+        return placed, captured_opp
 
     def pass_turn(self):
         """当前玩家 pass。连续两次 pass 则终局。"""
@@ -70,6 +82,7 @@ class Game:
             raise GameOver("Game is already over")
         self.consecutive_passes += 1
         self.last_placed = []
+        self.last_move_vertex = None
         if self.consecutive_passes >= 2:
             self._end_game()
         else:
@@ -106,4 +119,5 @@ class Game:
         g.winner = self.winner
         g.scores = dict(self.scores) if self.scores else None
         g.last_placed = list(self.last_placed)
+        g.last_move_vertex = self.last_move_vertex
         return g

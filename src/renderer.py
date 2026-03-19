@@ -32,6 +32,7 @@ C_WHITE_P    = (240, 240, 230)
 C_BLACK_OUT  = (60,  60,  60)
 C_WHITE_OUT  = (150, 140, 130)
 C_LAST_FILL  = (255, 180,  40, 90)
+C_LAST_VERTEX_RING = (80, 200, 255)  # 上一手落子顶点标记（与棋子高亮区分）
 C_VERTEX_DOT = (90,  52,  18)
 C_STAR_DOT   = (50,  25,   5)
 C_TEXT       = (230, 215, 185)
@@ -167,9 +168,10 @@ class Renderer:
         # 4. Board outline
         self._draw_board_outline()
 
-        # 5. Stars, pieces, hover
+        # 5. Stars, pieces, last-move vertex, hover
         self._draw_stars(self.screen)
         self._draw_pieces(self.screen)
+        self._draw_last_move_vertex()
         self._draw_hover(self.screen)
 
         # 6. Clip again
@@ -259,6 +261,17 @@ class Renderer:
     # ------------------------------------------------------------------
     # Star points
     # ------------------------------------------------------------------
+
+    def _draw_last_move_vertex(self):
+        """在上一手选择的顶点画醒目标记（与相邻格子的 last_placed 高亮配合）。"""
+        if self.game.over:
+            return
+        vid = self.game.last_move_vertex
+        if vid is None or vid not in self._vertex_px:
+            return
+        px, py = self._vertex_px[vid]
+        r = max(6, int(self.unit_w * 0.55))
+        pygame.draw.circle(self.screen, C_LAST_VERTEX_RING, (int(px), int(py)), r, 3)
 
     def _draw_stars(self, surf: pygame.Surface):
         board = self.game.board
@@ -468,3 +481,17 @@ class Renderer:
                 best_vid = vid
 
         return best_vid
+
+    def sync_cursor(self, pos: tuple[int, int]) -> None:
+        """AI 思考时，鼠标在棋盘区域显示系统「禁止」光标。"""
+        mx, _ = pos
+        over_board = mx < self.board_area_w
+        if (
+            self.ai_thinking
+            and over_board
+            and not self.game.over
+            and hasattr(pygame, "SYSTEM_CURSOR_NO")
+        ):
+            pygame.mouse.set_system_cursor(pygame.SYSTEM_CURSOR_NO)
+        elif hasattr(pygame, "SYSTEM_CURSOR_ARROW"):
+            pygame.mouse.set_system_cursor(pygame.SYSTEM_CURSOR_ARROW)
