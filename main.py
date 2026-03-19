@@ -7,7 +7,7 @@ import pygame
 from src.audio_assets import GameSounds, load_game_sounds, play_move_feedback
 from src.board import WHITE
 from src.game import Game, GameOver
-from src.mcts_ai import PASS_ACTION, choose_move_mcts
+from src.mcts_ai import MCTSCancelled, PASS_ACTION, choose_move_mcts
 from src.renderer import Renderer
 from src.rules import IllegalMoveError
 
@@ -30,18 +30,31 @@ class AiWorker:
     def __init__(self) -> None:
         self._q: queue.Queue = queue.Queue(maxsize=1)
         self._thread: threading.Thread | None = None
+        self._cancel: threading.Event | None = None
 
     def busy(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    def cancel_current(self) -> None:
+        """Signal the running search to exit early (cooperative; saves CPU)."""
+        if self._cancel is not None:
+            self._cancel.set()
 
     def start(self, snapshot: Game, job_nonce: int) -> None:
         if self.busy():
             return
 
+        cancel_ev = threading.Event()
+        self._cancel = cancel_ev
+
         def run() -> None:
             try:
-                action = choose_move_mcts(snapshot, iterations=100)
+                action = choose_move_mcts(
+                    snapshot, iterations=100, cancel_event=cancel_ev
+                )
                 self._q.put((job_nonce, "ok", action))
+            except MCTSCancelled:
+                pass
             except Exception as e:  # noqa: BLE001
                 self._q.put((job_nonce, "err", e))
 
@@ -104,6 +117,7 @@ def main():
 
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
+                ai_worker.cancel_current()
                 running = False
 
             elif event.type == pygame.MOUSEMOTION:
@@ -123,6 +137,7 @@ def main():
                     renderer.vs_ai = not renderer.vs_ai
                     if not renderer.vs_ai:
                         game_nonce += 1  # drop in-flight AI result
+                        ai_worker.cancel_current()
                 elif result == "new_game_prompt":
                     renderer.confirm_new_game = True
                     renderer.sync_new_game_size_default()
@@ -131,6 +146,7 @@ def main():
                     vs_ai = renderer.vs_ai
                     renderer.confirm_new_game = False
                     game_nonce += 1
+                    ai_worker.cancel_current()
                     game, renderer = new_game(sz)
                     renderer.vs_ai = vs_ai
                     undo_stack.clear()
@@ -139,9 +155,25 @@ def main():
                 elif result == "new_game_cancel":
                     renderer.confirm_new_game = False
                 elif result == "undo":
-                    if undo_stack and (not ai_worker.busy() or not renderer.vs_ai):
+                    _can_undo = bool(undo_stack) and (
+                        not renderer.vs_ai
+                        or not ai_worker.busy()
+                        or game.current_player == WHITE
+                    )
+                    if _can_undo:
                         game_nonce += 1
-                        prev = undo_stack.pop()
+                        ai_worker.cancel_current()
+                        if renderer.vs_ai:
+                            if game.current_player == WHITE:
+                                # You just moved / passed; AI not applied yet — one ply only
+                                prev = undo_stack.pop()
+                            elif len(undo_stack) >= 2:
+                                undo_stack.pop()
+                                prev = undo_stack.pop()
+                            else:
+                                prev = undo_stack.pop()
+                        else:
+                            prev = undo_stack.pop()
                         game.restore_snapshot(prev)
                         error_msg = ""
                         error_timer = 0
@@ -187,6 +219,7 @@ def main():
                         vs_ai = renderer.vs_ai
                         renderer.confirm_new_game = False
                         game_nonce += 1
+                        ai_worker.cancel_current()
                         game, renderer = new_game(sz)
                         renderer.vs_ai = vs_ai
                         undo_stack.clear()
@@ -202,9 +235,18 @@ def main():
         ):
             ai_worker.start(game.copy_state(), game_nonce)
         # not "thinking" when vs-AI off (thread may still finish in background)
-        renderer.ai_thinking = ai_worker.busy() and renderer.vs_ai
+        # Only block input as "thinking" when it is actually White's turn; after Undo to
+        # Black the old thread may still run briefly — ignore it for UI (result is dropped).
+        renderer.ai_thinking = (
+            ai_worker.busy()
+            and renderer.vs_ai
+            and game.current_player == WHITE
+        )
+        # vs AI on White's turn: allow undo even while AI is thinking (retract Black only)
         renderer.undo_enabled = bool(undo_stack) and (
-            not ai_worker.busy() or not renderer.vs_ai
+            not renderer.vs_ai
+            or not ai_worker.busy()
+            or game.current_player == WHITE
         )
         renderer.sync_cursor(pygame.mouse.get_pos())
         renderer.draw()

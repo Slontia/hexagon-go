@@ -64,7 +64,7 @@ class Renderer:
         self._precompute_pixel()
 
         self.vs_ai = False  # if True, White is played by MCTS
-        self.ai_thinking = False  # main loop: True while AI thread is computing
+        self.ai_thinking = False  # main loop: True while AI thread runs on White's turn
         self.undo_enabled = False  # main loop: True when undo snapshot exists and allowed
         self._btn_pass = pygame.Rect(0, 0, 0, 0)
         self._btn_undo = pygame.Rect(0, 0, 0, 0)

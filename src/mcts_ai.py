@@ -9,6 +9,7 @@ from __future__ import annotations
 import math
 import random
 from dataclasses import dataclass, field
+from threading import Event
 from typing import Optional
 
 from .board import opponent
@@ -28,6 +29,15 @@ _ROLLOUT_TRY_VERTICES = 12
 _ROLLOUT_SCAN_VERTICES = 24
 
 
+class MCTSCancelled(Exception):
+    """Worker should stop and discard the job (e.g. user undid or turned AI off)."""
+
+
+def _raise_if_cancelled(ev: Optional[Event]) -> None:
+    if ev is not None and ev.is_set():
+        raise MCTSCancelled()
+
+
 def legal_actions(game: Game) -> list[int]:
     """Full legal moves with Ko (small boards / debug); large boards use legal_actions_tree."""
     if game.over:
@@ -35,7 +45,11 @@ def legal_actions(game: Game) -> list[int]:
     return game.legal_vertices() + [PASS_ACTION]
 
 
-def legal_actions_tree(game: Game, rng: random.Random) -> list[int]:
+def legal_actions_tree(
+    game: Game,
+    rng: random.Random,
+    cancel_event: Optional[Event] = None,
+) -> list[int]:
     """MCTS tree edges: Ko-respecting sample of up to _TREE_SAMPLE_LEGALS plays + PASS."""
     if game.over:
         return []
@@ -45,7 +59,9 @@ def legal_actions_tree(game: Game, rng: random.Random) -> list[int]:
     cands = [v for v in board.vertices() if board.empty_cells_of_vertex(v)]
     rng.shuffle(cands)
     legal: list[int] = []
-    for vid in cands:
+    for i, vid in enumerate(cands):
+        if i % 16 == 0:
+            _raise_if_cancelled(cancel_event)
         if len(legal) >= _TREE_SAMPLE_LEGALS:
             break
         try:
@@ -65,7 +81,11 @@ def step_game(game: Game, action: int) -> None:
         game.play(action)
 
 
-def _legal_actions_rollout(game: Game, rng: random.Random) -> list[int]:
+def _legal_actions_rollout(
+    game: Game,
+    rng: random.Random,
+    cancel_event: Optional[Event] = None,
+) -> list[int]:
     """Rollout: sample plays + PASS without full enumeration."""
     if game.over:
         return []
@@ -74,7 +94,9 @@ def _legal_actions_rollout(game: Game, rng: random.Random) -> list[int]:
     cands = [v for v in board.vertices() if board.empty_cells_of_vertex(v)]
     rng.shuffle(cands)
     legal: list[int] = []
-    for vid in cands[:_ROLLOUT_SCAN_VERTICES]:
+    for i, vid in enumerate(cands[:_ROLLOUT_SCAN_VERTICES]):
+        if i % 8 == 0:
+            _raise_if_cancelled(cancel_event)
         try:
             apply_move_no_ko(board, vid, color)
             legal.append(vid)
@@ -106,7 +128,11 @@ def _heuristic_outcome(g: Game, starter: str) -> float:
     return 0.0
 
 
-def _rollout_from_state(state: Game, rng: random.Random) -> float:
+def _rollout_from_state(
+    state: Game,
+    rng: random.Random,
+    cancel_event: Optional[Event] = None,
+) -> float:
     """Random rollout from state; value for state.current_player: win 1, loss -1, draw 0."""
     starter = state.current_player
     g = state.copy_state()
@@ -115,9 +141,10 @@ def _rollout_from_state(state: Game, rng: random.Random) -> float:
             return 0.0
         return 1.0 if g.winner == starter else -1.0
     for _ in range(_MAX_ROLLOUT_PLIES):
+        _raise_if_cancelled(cancel_event)
         if g.over:
             break
-        acts = _legal_actions_rollout(g, rng)
+        acts = _legal_actions_rollout(g, rng, cancel_event)
         if not acts:
             break
         _step_rollout(g, rng.choice(acts))
@@ -151,10 +178,12 @@ def choose_move_mcts(
     iterations: int = 450,
     exploration: float = 1.4,
     rng: Optional[random.Random] = None,
+    cancel_event: Optional[Event] = None,
 ) -> int:
     """
     MCTS for the side to move (vertex id or PASS_ACTION).
     Large boards: sampled legals per node; rollout uses a fast approximate rule set.
+    If cancel_event.is_set(), raises MCTSCancelled (cooperative stop for lower CPU).
     """
     if rng is None:
         rng = random.Random()
@@ -162,20 +191,24 @@ def choose_move_mcts(
     if game.over:
         raise GameOver("Game over")
 
+    _raise_if_cancelled(cancel_event)
+
     root_snapshot = game.copy_state()
-    acts0 = legal_actions_tree(root_snapshot, rng)
+    acts0 = legal_actions_tree(root_snapshot, rng, cancel_event)
     if not acts0:
         raise RuntimeError("No legal actions")
 
     root = MCTSNode(parent=None, action=None, untried=list(acts0))
 
     for _ in range(iterations):
+        _raise_if_cancelled(cancel_event)
         node = root
         state = root_snapshot.copy_state()
         path: list[MCTSNode] = [root]
 
         # select / expand
         while not state.over:
+            _raise_if_cancelled(cancel_event)
             if node.untried:
                 a = node.untried.pop(rng.randrange(len(node.untried)))
                 child = MCTSNode(parent=node, action=a)
@@ -185,7 +218,7 @@ def choose_move_mcts(
                 node = child
                 # child must get untried moves for this position or search stalls
                 if not state.over:
-                    ua = legal_actions_tree(state, rng)
+                    ua = legal_actions_tree(state, rng, cancel_event)
                     if ua:
                         child.untried = list(ua)
                 break
@@ -198,7 +231,7 @@ def choose_move_mcts(
                 break
 
         # simulate
-        z = _rollout_from_state(state, rng)
+        z = _rollout_from_state(state, rng, cancel_event)
 
         # backprop (negate per ply)
         v = z
