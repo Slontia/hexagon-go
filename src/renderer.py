@@ -261,7 +261,8 @@ class Renderer:
     def _draw_positional_judgment(self, surf: pygame.Surface):
         """
         Dots per triangle: influence (BFS through empty / same color, blocked by
-        opponent) on empty cells, plus atari hints. Contested empties unmarked.
+        opponent) on empty cells, plus 打吃 dots (1 lib, or 2 **adjacent** lib cells).
+        Contested empties unmarked.
         """
         if not self.show_positional_judgment:
             return

@@ -302,6 +302,19 @@ class Board:
     def neighbors(self, cell: CellKey) -> list[CellKey]:
         return self._adj.get(cell, [])
 
+    def cells_share_play_vertex(self, c1: CellKey, c2: CellKey) -> bool:
+        """
+        True if some play vertex touches both triangular cells.
+
+        Edge-sharing triangles always share two corners, so this includes the old
+        “共边” case; it also includes **仅共顶点** 的两空三角（一次落子可同时填掉两气）。
+        """
+        ids1 = self._cell_vertices.get(c1)
+        ids2 = self._cell_vertices.get(c2)
+        if not ids1 or not ids2:
+            return False
+        return bool(set(ids1) & set(ids2))
+
     def vertices(self) -> list[int]:
         return list(range(len(self._vertex_keys)))
 
@@ -339,11 +352,30 @@ class Board:
         return len(lib)
 
     def state_hash(self) -> int:
-        return hash(
-            tuple(
-                sorted((cell, color) for cell, color in self.cells.items() if color is not None)
-            )
-        )
+        """
+        Portable FNV-1a 64-bit over occupied cells in ``all_cells()`` index order.
+
+        Must match ``native/hexgo_native.cpp`` for Ko + C++ MCTS. (Python's built-in
+        ``hash()`` is salted and unsuitable for cross-language replay.)
+        """
+        fnv_offset = 1469598103934665603
+        fnv_prime = 1099511628211
+        h = fnv_offset
+        for i, cell in enumerate(self.all_cells()):
+            col = self.cells.get(cell)
+            if col is None:
+                continue
+            c_byte = 1 if col == BLACK else 2
+            for byte in (
+                (i >> 24) & 0xFF,
+                (i >> 16) & 0xFF,
+                (i >> 8) & 0xFF,
+                i & 0xFF,
+                c_byte,
+            ):
+                h ^= byte
+                h = (h * fnv_prime) & 0xFFFFFFFFFFFFFFFF
+        return h
 
     def copy(self) -> "Board":
         new_board = Board.__new__(Board)

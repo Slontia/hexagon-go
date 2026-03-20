@@ -2,31 +2,67 @@
 Pure MCTS (no neural net).
 
 Actions: vertex id or PASS (-1). Value ±1 / 0 from the sim root player's view; negate along the path.
+
+If ``hexgo_native`` is built, search runs in C++ (root-parallel when
+``native_parallel_threads=0``). Small-board defaults favor latency; see ``mcts_config``.
+Parameters come from ``mcts_config`` (see ``mcts_config_for_size``).
 """
 
 from __future__ import annotations
 
 import math
 import random
-from dataclasses import dataclass, field
 from threading import Event
-from typing import Optional
+from typing import Any, Optional
 
-from .board import opponent
+from .board import BLACK, WHITE, Board, opponent
 from .game import Game, GameOver
+from .mcts_config import (
+    MCTSConfig,
+    mcts_config_for_size,
+    recommended_iterations_native,
+    recommended_iterations_python,
+)
+from .positional import atari_tactics_signal, influence_advantage
 from .rules import IllegalMoveError, apply_move, apply_move_no_ko, score
 
 
+def _try_load_hexgo_native():
+    import importlib.util
+    import sysconfig
+    from pathlib import Path
+
+    # Only load ``hexgo_native`` built for *this* interpreter. A glob of all ``*.so``
+    # can pick e.g. ``.cpython-314-`` while running 3.13 → ImportError version mismatch.
+    ext_suffix = sysconfig.get_config_var("EXT_SUFFIX") or ""
+    for d in (Path(__file__).resolve().parent, Path(__file__).resolve().parent.parent):
+        if ext_suffix:
+            exact = d / f"hexgo_native{ext_suffix}"
+            so_iter = [exact] if exact.is_file() else []
+        else:
+            so_iter = sorted(d.glob("hexgo_native*.so"))
+        for so in so_iter:
+            spec = importlib.util.spec_from_file_location("hexgo_native", so)
+            if spec is None or spec.loader is None:
+                continue
+            mod = importlib.util.module_from_spec(spec)
+            try:
+                spec.loader.exec_module(mod)
+            except Exception:
+                continue
+            return mod
+    try:
+        import hexgo_native as mod  # type: ignore[import-not-found]
+
+        return mod
+    except ImportError:
+        return None
+
+
+_hexgo_native = _try_load_hexgo_native()
+
 # distinct from non-negative vertex ids
 PASS_ACTION = -1
-
-# Tree: full legal enumeration is slow on large boards (~600+ moves); sample with Ko
-_TREE_SAMPLE_LEGALS = 80  # max non-pass moves per node; PASS always included
-
-# Rollout: ply cap + score if unfinished; cap trials per step (apply copies the board)
-_MAX_ROLLOUT_PLIES = 16
-_ROLLOUT_TRY_VERTICES = 12
-_ROLLOUT_SCAN_VERTICES = 24
 
 
 class MCTSCancelled(Exception):
@@ -36,6 +72,22 @@ class MCTSCancelled(Exception):
 def _raise_if_cancelled(ev: Optional[Event]) -> None:
     if ev is not None and ev.is_set():
         raise MCTSCancelled()
+
+
+def _cfg(c: Optional[MCTSConfig], board_size: int) -> MCTSConfig:
+    if c is not None:
+        return c
+    return mcts_config_for_size(board_size)
+
+
+def _ordered_vertex_candidates(board: Board, rng: random.Random) -> list[int]:
+    """Interior vertices first (shuffled), then outline — better rollout / tree coverage."""
+    raw = [v for v in board.vertices() if board.empty_cells_of_vertex(v)]
+    interior = [v for v in raw if not board.vertex_on_board_outline(v)]
+    outline = [v for v in raw if board.vertex_on_board_outline(v)]
+    rng.shuffle(interior)
+    rng.shuffle(outline)
+    return interior + outline
 
 
 def legal_actions(game: Game) -> list[int]:
@@ -49,26 +101,42 @@ def legal_actions_tree(
     game: Game,
     rng: random.Random,
     cancel_event: Optional[Event] = None,
+    cfg: Optional[MCTSConfig] = None,
+    *,
+    include_pass: bool = True,
 ) -> list[int]:
-    """MCTS tree edges: Ko-respecting sample of up to _TREE_SAMPLE_LEGALS plays + PASS."""
+    """
+    MCTS tree edges: Ko-respecting sample of vertex plays, optionally + PASS.
+
+    When ``include_pass`` is False and there is at least one vertex move, PASS is
+    omitted so the root does not spuriously explore “pass while stones can still
+    be played”. Deeper nodes still use ``include_pass=True`` (opponent may pass).
+    Use ``include_pass=True`` after the opponent has passed (``consecutive_passes > 0``)
+    so the second pass can end the game.
+    """
+    cfg = _cfg(cfg, game.size)
     if game.over:
         return []
     board = game.board
     color = game.current_player
     history_hashes = set(game.history)
-    cands = [v for v in board.vertices() if board.empty_cells_of_vertex(v)]
-    rng.shuffle(cands)
+    cands = _ordered_vertex_candidates(board, rng)
     legal: list[int] = []
     for i, vid in enumerate(cands):
         if i % 16 == 0:
             _raise_if_cancelled(cancel_event)
-        if len(legal) >= _TREE_SAMPLE_LEGALS:
+        if len(legal) >= cfg.tree_sample_legals:
             break
         try:
             apply_move(board, vid, color, history_hashes)
             legal.append(vid)
         except IllegalMoveError:
             pass
+    if not legal:
+        return [PASS_ACTION]
+    if not include_pass:
+        rng.shuffle(legal)
+        return legal
     out = legal + [PASS_ACTION]
     rng.shuffle(out)
     return out
@@ -85,22 +153,22 @@ def _legal_actions_rollout(
     game: Game,
     rng: random.Random,
     cancel_event: Optional[Event] = None,
+    cfg: Optional[MCTSConfig] = None,
 ) -> list[int]:
-    """Rollout: sample plays + PASS without full enumeration."""
+    cfg = _cfg(cfg, game.size)
     if game.over:
         return []
     board = game.board
     color = game.current_player
-    cands = [v for v in board.vertices() if board.empty_cells_of_vertex(v)]
-    rng.shuffle(cands)
+    cands = _ordered_vertex_candidates(board, rng)
     legal: list[int] = []
-    for i, vid in enumerate(cands[:_ROLLOUT_SCAN_VERTICES]):
+    for i, vid in enumerate(cands[: cfg.rollout_scan_vertices]):
         if i % 8 == 0:
             _raise_if_cancelled(cancel_event)
         try:
             apply_move_no_ko(board, vid, color)
             legal.append(vid)
-            if len(legal) >= _ROLLOUT_TRY_VERTICES:
+            if len(legal) >= cfg.rollout_try_vertices:
                 break
         except IllegalMoveError:
             pass
@@ -117,34 +185,46 @@ def _step_rollout(game: Game, action: int) -> None:
         game.consecutive_passes = 0
 
 
-def _heuristic_outcome(g: Game, starter: str) -> float:
-    """If rollout stops early, use area score as rough utility for starter (~±1)."""
+def _heuristic_outcome(g: Game, starter: str, cfg: MCTSConfig) -> float:
     s = score(g.board)
     opp = opponent(starter)
-    if s[starter] > s[opp]:
-        return 1.0
-    if s[starter] < s[opp]:
-        return -1.0
-    return 0.0
+    denom = s[BLACK] + s[WHITE] + 1e-6
+    score_signal = (s[starter] - s[opp]) / denom
+    score_signal = max(-1.0, min(1.0, score_signal))
+
+    inf_signal = influence_advantage(
+        g.board, starter, distance_scale=cfg.influence_distance_scale
+    )
+
+    tac = atari_tactics_signal(
+        g.board, starter, stone_scale=cfg.tactics_stone_scale
+    )
+    v = (
+        cfg.heuristic_w_score * score_signal
+        + cfg.heuristic_w_influence * inf_signal
+        + cfg.heuristic_w_tactics * tac
+    )
+    return max(-1.0, min(1.0, v))
 
 
 def _rollout_from_state(
     state: Game,
     rng: random.Random,
     cancel_event: Optional[Event] = None,
+    cfg: Optional[MCTSConfig] = None,
 ) -> float:
-    """Random rollout from state; value for state.current_player: win 1, loss -1, draw 0."""
+    cfg = _cfg(cfg, state.size)
     starter = state.current_player
     g = state.copy_state()
     if g.over:
         if g.winner is None:
             return 0.0
         return 1.0 if g.winner == starter else -1.0
-    for _ in range(_MAX_ROLLOUT_PLIES):
+    for _ in range(cfg.max_rollout_plies):
         _raise_if_cancelled(cancel_event)
         if g.over:
             break
-        acts = _legal_actions_rollout(g, rng, cancel_event)
+        acts = _legal_actions_rollout(g, rng, cancel_event, cfg)
         if not acts:
             break
         _step_rollout(g, rng.choice(acts))
@@ -152,49 +232,76 @@ def _rollout_from_state(
         if g.winner is None:
             return 0.0
         return 1.0 if g.winner == starter else -1.0
-    return _heuristic_outcome(g, starter)
+    return _heuristic_outcome(g, starter, cfg)
 
 
-@dataclass
-class MCTSNode:
-    parent: Optional[MCTSNode]
-    action: Optional[int]
-    children: list[MCTSNode] = field(default_factory=list)
-    untried: list[int] = field(default_factory=list)
-    visits: int = 0
-    value_sum: float = 0.0
+def _game_colors_buffer(game: Game) -> bytes:
+    """Uint8 flat buffer: 0 empty, 1 black, 2 white — ``all_cells()`` order (must match native)."""
+    b = game.board
+    return bytes(
+        0 if b.get(c) is None else (1 if b.get(c) == BLACK else 2) for c in b.all_cells()
+    )
 
 
-def _uct(parent: MCTSNode, child: MCTSNode, c_puct: float) -> float:
-    if child.visits == 0:
-        return float("inf")
-    exploit = -child.value_sum / child.visits
-    explore = c_puct * math.sqrt(math.log(parent.visits + 1) / child.visits)
-    return exploit + explore
-
-
-def choose_move_mcts(
+def _choose_move_native(
     game: Game,
-    iterations: int = 450,
-    exploration: float = 1.4,
-    rng: Optional[random.Random] = None,
-    cancel_event: Optional[Event] = None,
+    iterations: int,
+    rng: random.Random,
+    cancel_event: Optional[Event],
+    cfg: MCTSConfig,
 ) -> int:
-    """
-    MCTS for the side to move (vertex id or PASS_ACTION).
-    Large boards: sampled legals per node; rollout uses a fast approximate rule set.
-    If cancel_event.is_set(), raises MCTSCancelled (cooperative stop for lower CPU).
-    """
-    if rng is None:
-        rng = random.Random()
+    _raise_if_cancelled(cancel_event)
+    assert _hexgo_native is not None
+    params: dict[str, Any] = {
+        "tree_sample_legals": cfg.tree_sample_legals,
+        "max_rollout_plies": cfg.max_rollout_plies,
+        "rollout_try_vertices": cfg.rollout_try_vertices,
+        "rollout_scan_vertices": cfg.rollout_scan_vertices,
+        "heuristic_w_score": cfg.heuristic_w_score,
+        "heuristic_w_influence": cfg.heuristic_w_influence,
+        "heuristic_w_tactics": cfg.heuristic_w_tactics,
+        "tactics_stone_scale": cfg.tactics_stone_scale,
+        "influence_distance_scale": cfg.influence_distance_scale,
+        "exploration": cfg.exploration,
+    }
+    colors = _game_colors_buffer(game)
+    seed = rng.getrandbits(64)
+    return int(
+        _hexgo_native.choose_move(
+            game.size,
+            colors,
+            game.current_player,
+            list(game.history),
+            game.consecutive_passes,
+            game.over,
+            game.winner,
+            iterations,
+            seed,
+            cancel_event,
+            params,
+            cfg.native_parallel_threads,
+        )
+    )
 
+
+def _choose_move_python(
+    game: Game,
+    iterations: int,
+    exploration: float,
+    rng: random.Random,
+    cancel_event: Optional[Event],
+    cfg: MCTSConfig,
+) -> int:
     if game.over:
         raise GameOver("Game over")
 
     _raise_if_cancelled(cancel_event)
 
     root_snapshot = game.copy_state()
-    acts0 = legal_actions_tree(root_snapshot, rng, cancel_event)
+    root_include_pass = root_snapshot.consecutive_passes > 0
+    acts0 = legal_actions_tree(
+        root_snapshot, rng, cancel_event, cfg, include_pass=root_include_pass
+    )
     if not acts0:
         raise RuntimeError("No legal actions")
 
@@ -206,7 +313,6 @@ def choose_move_mcts(
         state = root_snapshot.copy_state()
         path: list[MCTSNode] = [root]
 
-        # select / expand
         while not state.over:
             _raise_if_cancelled(cancel_event)
             if node.untried:
@@ -216,9 +322,8 @@ def choose_move_mcts(
                 step_game(state, a)
                 path.append(child)
                 node = child
-                # child must get untried moves for this position or search stalls
                 if not state.over:
-                    ua = legal_actions_tree(state, rng, cancel_event)
+                    ua = legal_actions_tree(state, rng, cancel_event, cfg, include_pass=True)
                     if ua:
                         child.untried = list(ua)
                 break
@@ -230,10 +335,8 @@ def choose_move_mcts(
             else:
                 break
 
-        # simulate
-        z = _rollout_from_state(state, rng, cancel_event)
+        z = _rollout_from_state(state, rng, cancel_event, cfg)
 
-        # backprop (negate per ply)
         v = z
         for n in reversed(path):
             n.visits += 1
@@ -246,3 +349,78 @@ def choose_move_mcts(
     best = max(root.children, key=lambda ch: (ch.visits, ch.value_sum))
     assert best.action is not None
     return best.action
+
+
+class MCTSNode:
+    __slots__ = ("parent", "action", "children", "untried", "visits", "value_sum")
+
+    def __init__(
+        self,
+        parent: Optional[MCTSNode],
+        action: Optional[int],
+        untried: Optional[list[int]] = None,
+    ) -> None:
+        self.parent = parent
+        self.action = action
+        self.children: list[MCTSNode] = []
+        self.untried: list[int] = untried if untried is not None else []
+        self.visits = 0
+        self.value_sum = 0.0
+
+
+def _uct(parent: MCTSNode, child: MCTSNode, c_puct: float) -> float:
+    if child.visits == 0:
+        return float("inf")
+    exploit = -child.value_sum / child.visits
+    explore = c_puct * math.sqrt(math.log(parent.visits + 1) / child.visits)
+    return exploit + explore
+
+
+def choose_move_mcts(
+    game: Game,
+    iterations: Optional[int] = None,
+    exploration: Optional[float] = None,
+    rng: Optional[random.Random] = None,
+    cancel_event: Optional[Event] = None,
+    cfg: Optional[MCTSConfig] = None,
+) -> int:
+    """
+    MCTS for the side to move (vertex id or PASS_ACTION).
+
+    Uses native parallel search when ``hexgo_native`` is importable; otherwise pure Python.
+    ``cfg`` defaults to ``mcts_config_for_size(game.size)`` (deeper search on small boards).
+    If ``iterations`` is None, uses ``recommended_iterations_native/python`` by board size.
+    """
+    cfg = _cfg(cfg, game.size)
+    if iterations is None:
+        iterations = (
+            recommended_iterations_native(game.size)
+            if _hexgo_native is not None
+            else recommended_iterations_python(game.size)
+        )
+    if exploration is None:
+        exploration = cfg.exploration
+
+    if rng is None:
+        rng = random.Random()
+
+    if game.over:
+        raise GameOver("Game over")
+
+    _raise_if_cancelled(cancel_event)
+
+    if _hexgo_native is not None:
+        try:
+            return _choose_move_native(game, iterations, rng, cancel_event, cfg)
+        except MCTSCancelled:
+            raise
+        except Exception as e:
+            import warnings
+
+            warnings.warn(
+                f"hexgo_native MCTS failed ({e!r}); falling back to Python.",
+                RuntimeWarning,
+                stacklevel=1,
+            )
+
+    return _choose_move_python(game, iterations, exploration, rng, cancel_event, cfg)

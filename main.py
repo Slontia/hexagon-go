@@ -49,9 +49,8 @@ class AiWorker:
 
         def run() -> None:
             try:
-                action = choose_move_mcts(
-                    snapshot, iterations=100, cancel_event=cancel_ev
-                )
+                # iterations=None → board-size defaults (see mcts_config.recommended_iterations_*)
+                action = choose_move_mcts(snapshot, cancel_event=cancel_ev)
                 self._q.put((job_nonce, "ok", action))
             except MCTSCancelled:
                 pass
